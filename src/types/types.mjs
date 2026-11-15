@@ -330,7 +330,7 @@ function effectView(t, excluded=[], seen=new Map(), result={entries:[],tails:new
         const handler=prune(q);if(!handler.effects)continue;
         const used=d.body?effectView(d.body):{entries:[],tails:new Set()},calls=used.entries.filter(e=>((e.operation||e.name)===name || !e.operation&&activeEffects.get(name)?.group===e.name) && (e.target?e.target===d.label:!e.skip));
         const handlerView=effectView(handler.effects,[],new Map(seen)),accesses=handlerView.accesses||new Set();
-        if(calls.some(call=>(call.suspendedLoans||[]).some(region=>handlerView.entries.some(e=>e.name==='borrowMut'&&prune(e.args[0])===region))))throw new StaticTypeError('Effect handler accesses a parent reference during reborrow',calls.find(call=>call.suspendedLoans?.length)?.token);
+        if(calls.some(call=>(call.suspendedLoans||[]).some(region=>handlerView.entries.some(e=>e.name==='borrowMut'&&prune(e.args[0])===prune(region)))))throw new StaticTypeError('Effect handler accesses a parent reference during reborrow',calls.find(call=>call.suspendedLoans?.length)?.token);
         if(calls.some(call=>(call.loans||[]).some(owner=>accesses.has(owner))))throw new StaticTypeError('Effect handler accesses a variable while it is exclusively borrowed',calls.find(call=>call.loans?.length)?.token);
         if(!handler.handledArgs?.length || !calls.length || used.tails.size)effectView(handler.effects,excluded,seen,result);
         else for(const call of calls){if(activeEffects.get(name)?.grouped)handler.handledArgs.forEach((t,i)=>unify(t,call.args[i]));const replacements=new Map(handler.handledArgs.map((t,i)=>[prune(t),call.args[i]]));effectView(clone(handler.effects,replacements),excluded,seen,result);}
@@ -341,15 +341,17 @@ function effectView(t, excluded=[], seen=new Map(), result={entries:[],tails:new
     if(d.yieldItem)for(const entry of effectView(d.row).entries.filter(e=>(e.operation||e.name)==='yield' && (e.target?e.target===d.label:!e.skip)))unify(d.yieldItem,entry.args[0]);
     if(d.blockLabel){
       const inner=effectView(d.row,[],new Map(seen));
+      for(const owner of inner.accesses)result.accesses.add(owner);
       const entries=inner.entries.map(e=>{if(e.target!==d.blockLabel)return e;const {target,...plain}=e;return plain;});
       effectView(effects(entries),excluded,seen,result);for(const tail of inner.tails)result.tails.add(tail);
     } else if(d.excludeLoan){
       const inner=effectView(d.row,[],new Map(seen));
       if(d.loanOwner&&inner.accesses?.has(d.loanOwner))throw new StaticTypeError('A callback accesses an exclusively borrowed variable',d.token);
       for(const owner of inner.accesses||[])if(!d.loanOwner||owner!==d.loanOwner)result.accesses.add(owner);
-      effectView(effects(inner.entries.filter(e=>!(e.name==='borrowMut'&&prune(e.args[0])===d.excludeLoan)).map(e=>({...e,...(d.loanOwner?{loans:[...e.loans||[],d.loanOwner]}:{}),...(d.suspendedLoan?{suspendedLoans:[...e.suspendedLoans||[],d.suspendedLoan]}:{}),token:d.token}))),excluded,seen,result);for(const tail of inner.tails)result.tails.add(tail);
+      effectView(effects(inner.entries.filter(e=>!(e.name==='borrowMut'&&prune(e.args[0])===prune(d.excludeLoan))).map(e=>({...e,...(d.loanOwner?{loans:[...e.loans||[],d.loanOwner]}:{}),...(d.suspendedLoan?{suspendedLoans:[...e.suspendedLoans||[],d.suspendedLoan]}:{}),token:d.token}))),excluded,seen,result);for(const tail of inner.tails)result.tails.add(tail);
     } else if(d.mask){
       const inner=effectView(d.row,[],new Map(seen));
+      for(const owner of inner.accesses)result.accesses.add(owner);
       const entries=inner.entries.map(e=>{const matches=(e.operation||e.name)===d.mask || !e.operation&&activeEffects.get(d.mask)?.group===e.name;return matches&&!e.target?{...e,...(d.target?{target:d.target}:{skip:(e.skip||0)+1})}:e;});
       effectView(effects(entries),excluded,seen,result);for(const tail of inner.tails)result.tails.add(tail);
     } else {const names=[...d.exclude||[],...fields?.keys()||[]];effectView(d.row,names.length?[{names,label:d.label},...excluded]:excluded,seen,result);}
@@ -505,7 +507,7 @@ function mergeBorrowMetadata(a,b,token){
  if(!mergingBorrow.has(a))mergingBorrow.set(a,new Set());mergingBorrow.get(a).add(b);
  try{const fields=new Map(a.borrowFields);for(const [name,values] of b.borrowFields||[]){if(fields.has(name))values.forEach((t,i)=>unify(t,fields.get(name)[i],token));else fields.set(name,values);}a.borrowFields=fields;b.borrowFields=fields;}finally{mergingBorrow.get(a).delete(b);}
 }
-function cloneBorrow(t,replacements){return {...(t.borrowCaptures?{borrowCaptures:t.borrowCaptures.map(v=>clone(v,replacements))}:{}),...(t.borrowFields?{borrowFields:new Map([...t.borrowFields].map(([n,ts])=>[n,ts.map(t=>clone(t,replacements))]))}:{})};}
+function cloneBorrow(t,replacements){return {...(t.borrowSyntax?{borrowSyntax:true}:{}),...(t.borrowCaptures?{borrowCaptures:t.borrowCaptures.map(v=>clone(v,replacements))}:{}),...(t.borrowFields?{borrowFields:new Map([...t.borrowFields].map(([n,ts])=>[n,ts.map(t=>clone(t,replacements))]))}:{})};}
 function clone(t, replacements) {
   t=prune(t);
   if (replacements.has(t)) return replacements.get(t);
@@ -515,7 +517,12 @@ function clone(t, replacements) {
     if(t.weak && replacements.preserveWeak)return t;
     const result=effects();if(t.accesses)result.accesses=new Set(t.accesses);if(t.weak)result.weak=true;replacements.set(t,result);
     result.entries=t.entries.map(e=>({...e,args:e.args.map(x=>clone(x,replacements))}));
-    result.dependencies=t.dependencies.map(d=>({...d,...(d.row?{row:clone(d.row,replacements)}:{}),...(d.handlers?{handlers:clone(d.handlers,replacements)}:{}),...(d.body?{body:clone(d.body,replacements)}:{}),...(d.yieldItem?{yieldItem:clone(d.yieldItem,replacements)}:{}),...(d.literalType?{literalType:clone(d.literalType,replacements)}:{}),...(d.breakOutput?{breakOutput:clone(d.breakOutput,replacements)}:{}),...(d.borrowType?{borrowType:clone(d.borrowType,replacements)}:{})}));return result;
+    const typeKeys=['row','handlers','body','yieldItem','literalType','breakOutput','borrowType','excludeLoan','suspendedLoan'];
+    result.dependencies=t.dependencies.map(d=>{
+      const copy={...d};
+      for(const key of typeKeys)if(d[key])copy[key]=clone(d[key],replacements);
+      return copy;
+    });return result;
   }
   if(['tuple','tuple-tail'].includes(t.tag))return {...t,items:t.items.map(x=>clone(x,replacements)),tail:clone(t.tail,replacements)};
   if(t.tag==='record')return {...t,row:clone(t.row,replacements)};
@@ -687,7 +694,7 @@ export function formatType(type,{names=null,variableNames=new Map(),showConstrai
     if(t.tag==='bottom')return '!';
     if(t.tag==='region')return "'"+t.name;
     if(t.tag==='atom') return t.name;
-    if(t.tag==='adt') return t.args.length ? `(${t.name} ${t.args.map(render).join(' ')})` : t.name;
+    if(t.tag==='adt') return t.borrowSyntax ? `&${render(t.args[1])}` : t.args.length ? `(${t.name} ${t.args.map(render).join(' ')})` : t.name;
     if(t.tag==='stream')return `(stream ${render(t.item)} { ->${renderEffects(t)} })`;
   if(t.tag==='list') return `[${render(t.item)}]`;
     if(t.tag==='continuation')return `continuation { ${renderStack(t.input)} -> ${renderStack(t.output)}${renderEffects(t)} }`;
@@ -698,7 +705,9 @@ export function formatType(type,{names=null,variableNames=new Map(),showConstrai
     if(!t.effects)return '';
     const view=effectView(t.effects),accepted=[...acceptedEffects.get(t)?.values()||[]]
       .filter(entry=>!view.entries.some(e=>e.name===entry.name&&!e.target&&!e.skip));
-    const parts=[...new Set([...view.entries,...accepted].map(e=>[e.name+(e.target?'@'+e.target:(e.skip?'^'+e.skip:'')),...e.args.map(a=>sortOf(prune(a))==='row'?`(${renderStack(a)})`:render(a))].join(' ')))].sort();
+    const inputRegions=new Set(t.input?stackItems(t.input).filter(ref=>ref.borrowSyntax).map(ref=>prune(ref.args[0])):[]);
+    const visible=[...view.entries,...accepted].filter(e=>e.name!=='borrowMut'||!inputRegions.has(prune(e.args[0])));
+    const parts=[...new Set(visible.map(e=>[e.name+(e.target?'@'+e.target:(e.skip?'^'+e.skip:'')),...e.args.map(a=>sortOf(prune(a))==='row'?`(${renderStack(a)})`:render(a))].join(' ')))].sort();
     const tails=[...view.tails].map(render).sort();
     return parts.length||tails.length ? ` / {${parts.join(', ')}${tails.length?` | ${tails.join(', ')}`:''}}` : '';
   }
@@ -862,8 +871,96 @@ export function missingOperands(nodes, found = []) {
   return found;
 }
 
+const isMutableReference = type => type?.tag === 'adt' && type.name === 'mutref';
+const indexUpdateExpansions=new WeakMap();
+function stackItems(type) {
+  const items=[];
+  for(let t=prune(type);t.tag==='push';t=prune(t.rest))items.unshift(prune(t.item));
+  return items;
+}
+function borrowScope(token,owner,reference,body) {
+  return {...token,kind:'borrow',owner,reference,body};
+}
+function borrowEffects(type) {
+  return stackItems(type.input).filter(isMutableReference).map(ref=>({name:'borrowMut',args:[prune(ref.args[0])]}));
+}
+export function ownedBorrowMethod(effect,method) {
+  let input=effect.input;
+  const args=[];
+  for(let i=0;i<method.inputCount;i++){const arg=prune(input);args.unshift(prune(arg.item));input=arg.rest;}
+  const [reference,...rest]=args,[region,receiver]=reference.args;
+  const output=prune(effect.output);
+  return {...effect,input:stack(input,receiver,...rest),
+    output:method.name==='pop'?stack(output.rest,receiver,output.item):push(output,receiver),
+    effects:effects([],[{row:effect.effects,excludeLoan:prune(region)}]),borrowedOriginal:effect,borrowedResultCount:method.name==='pop'?1:0};
+}
+function checkBorrowEscape(type,env,token) {
+  const references=stackItems(type.input).filter(isMutableReference);
+  for(const ref of references){
+    const region=prune(ref.args[0]);
+    const escapes=t=>containsRegion(t,region,prune);
+    if(escapes(type.output)||references.some(other=>escapes(other.args[1]))||[...env.values()].some(s=>escapes(s.type)))
+      throw new StaticTypeError('Borrowed capability escapes its function',token);
+    if(effectView(type.effects).entries.some(e=>e.name!=='borrowMut'&&e.args.some(escapes)))
+      throw new StaticTypeError('Borrowed capability escapes through an effect payload',token);
+  }
+}
+
 class Inference {
-  constructor() { this.effectSink=effects();this.functions=builtinSchemes(); this.globals=new Map(); this.cells=new Map(); this.bindings=new Map(); this.replacements=new Map();this.localFunctions=new Map();this.activeLoans=new Map();this.suspendedLoans=new Set(); }
+  constructor() { this.effectSink=effects();this.functions=builtinSchemes(); this.globals=new Map(); this.cells=new Map(); this.bindings=new Map(); this.replacements=new Map();this.localFunctions=new Map();this.activeLoans=new Map();this.suspendedLoans=new Set();this.nextBorrowBinding=0; }
+  borrowBinding() { return `@borrow${this.nextBorrowBinding++}`; }
+  application(node) {
+    const [head,...args]=node.body;
+    if(!args.some(arg=>arg.kind==='borrow-argument'))return [...args,head];
+    let body=[head];
+    for(let i=args.length-1;i>=0;i--){
+      const arg=args[i];
+      if(arg.kind==='borrow-argument'){
+        if(head.kind!=='word')throw new StaticTypeError('&variable requires a named function call',arg);
+        const reference=this.borrowBinding();
+        body=[borrowScope(arg,arg.owner,reference,[{...arg,kind:'word',value:reference},...body])];
+      }else body.unshift(arg);
+    }
+    return body;
+  }
+  applyBorrowing(effect,current,node,env,bound,trace) {
+    if(node.directBorrowCall)return this.apply(effect,current,node);
+    const parameters=stackItems(effect.input);
+    if(!parameters.some(isMutableReference))return this.apply(effect,current,node);
+    const owned=[],regions=new Set(),ordinary=[];
+    let rest=current;
+    for(let i=parameters.length-1;i>=0;i--){
+      let argument;[rest,argument]=this.pop(rest,node);
+      if(!isMutableReference(parameters[i])){ordinary.push(argument);continue;}
+      argument=prune(argument);
+      if(!isMutableReference(argument)){owned.unshift(i);continue;}
+      const region=prune(argument.args[0]);
+      if(regions.has(region))throw new StaticTypeError('Cannot pass the same mutable reference twice in one call',node);
+      regions.add(region);
+    }
+    if(ordinary.some(arg=>[...regions].some(region=>containsRegion(arg,region,prune))))
+      throw new StaticTypeError('An argument accesses the same mutable reference as a borrowed parameter',node);
+    if(!owned.length)return this.apply(effect,current,node);
+    const word=value=>({kind:'word',value,file:node.file,line:node.line,col:node.col});
+    const bind=(names,mutable)=>({...node,kind:'bind',names,mutable,patterns:names.map(word)});
+    const names=parameters.map(()=>this.borrowBinding());
+    const references=new Map(owned.map(i=>[i,this.borrowBinding()]));
+    const call=[...names.map((name,i)=>word(references.get(i)||name)),{...node,directBorrowCall:true}];
+    const scoped=owned.reduceRight((body,i)=>[borrowScope(node,names[i],references.get(i),body)],call);
+    const outputs=stackItems(effect.output).map(()=>this.borrowBinding());
+    const body=[bind(names,names.map((_,i)=>references.has(i))),...scoped];
+    if(!isBottom(effect.output)){
+      if(outputs.length)body.push(bind(outputs,outputs.map(()=>false)));
+      body.push(...owned.map(i=>word(names[i])),...outputs.map(word));
+    }
+    const effectStart=this.effectSink.dependencies.length;
+    const output=this.sequence(body,current,new Map(env),bound);
+    if(trace){
+      trace.borrowCall=body;
+      trace.effect=quote(current,output,effects([],this.effectSink.dependencies.slice(effectStart)));
+    }
+    return output;
+  }
   block(nodes,input,env,bound) {
     const parent=this.effectSink;this.effectSink=effects();
     try {const output=this.sequence(nodes,input,env,bound);return quote(input,output,this.effectSink);} finally {this.effectSink=parent;}
@@ -885,6 +982,7 @@ class Inference {
     const input=row(),candidate=this.block(body,input,new Map(local));
     local.set(name,{type:candidate,vars:sharedRows(candidate),callable:true});
     const checked=row();unify(candidate,this.block(body,checked,new Map(local)),token);
+    checkBorrowEscape(candidate,env,token);
     const scheme=generalize(candidate,envFree(env));
     defaultNumericLiterals(scheme.vars,token);
     return {...scheme,callable:true};
@@ -899,6 +997,51 @@ class Inference {
     if(mutable)weakEffects(type);
     for(const v of free(type))if(v.numericLiterals||hasRelationEvidence(activeClasses.get('num'),[v]))excluded.add(v);
     env.set(name,mutable ? {...mono(type),mutable:true,cellKey:ownerIdentity(node,name)} : generalize(type,excluded));
+  }
+  indexUpdateBody(node,env) {
+    if(!node.indexed||this.probingIndexUpdate)return node.body;
+    const [owner,path]=node.body[0].body;
+    const {cellKey}=env.get(owner.value);
+    const [index,replacement]=path.fields.map(field=>field.body);
+    const method=path.path[0].optional?'tryUpdateAt':'updateAt';
+    const methods=this.definitions.methods;
+    if(!methods.get(method)?.indexUpdate||!methods.get('at')?.specialIndex||!methods.get('setAt')?.specialIndex||
+      env.has(method)||['at','setAt',method].some(name=>this.definitions.has(name)))return node.body;
+    const detach=scheme=>{
+      const bindings=new Map();
+      const type=instantiate({type:scheme.type,vars:free(scheme.type)},false,bindings,false);
+      return {...scheme,type,vars:new Set([...scheme.vars].map(v=>bindings.get(prune(v))).filter(Boolean))};
+    };
+    const detachedFunctions=new Map();
+    const functions={
+      has:name=>this.functions.has(name),
+      get:name=>{
+        if(!detachedFunctions.has(name))detachedFunctions.set(name,detach(this.functions.get(name)));
+        return detachedFunctions.get(name);
+      }
+    };
+    const trial=new Inference();
+    Object.assign(trial,{definitions:this.definitions,functions,constructors:this.constructors,
+      dataTypes:this.dataTypes,effects:this.effects,probingIndexUpdate:true});
+    const scope=new Map([...env].map(([name,scheme])=>[name,detach(scheme)]));
+    const item=variable(),input=push(EMPTY,item);
+    try {
+      const callback=trial.block(replacement,input,scope);
+      if(isBottom(callback.output))return node.body;
+      unify(callback.output,input,path);
+      const effects=effectView(callback.effects);
+      if(effects.accesses.has(cellKey)||mentionsAccess(callback.output,cellKey)||
+        effects.entries.some(e=>e.args.some(arg=>mentionsAccess(arg,cellKey))))return node.body;
+      // Row-valued effects can observe the surrounding stack.
+      if(effects.tails.size||effects.entries.some(e=>['break','cancel'].includes(e.name)||e.args.some(a=>sortOf(prune(a))==='row')))return node.body;
+    } catch(error) {
+      if(error instanceof StaticTypeError)return node.body;
+      throw error;
+    }
+    if(!indexUpdateExpansions.has(node))indexUpdateExpansions.set(node,
+      [owner,{...path,kind:'scope',single:true,body:index},
+        {...path,kind:'quote',body:replacement},{...path,kind:'word',value:method}]);
+    return indexUpdateExpansions.get(node);
   }
   pop(current, token) {
     if(isBottom(current))return [BOTTOM,variable()];
@@ -961,10 +1104,10 @@ class Inference {
         parent.dependencies.push({row:local,mask:node.operation,target:node.target});
       }
       else if(node.kind==='application') {
-        const [head,...args]=node.body;
-        const body=[...args,head];if(trace)trace.application=body;
+        const body=this.application(node);if(trace)trace.application=body;
         current=this.sequence(body,current,env,bound);
       }
+      else if(node.kind==='borrow-argument')throw new StaticTypeError('&variable is only allowed as a direct function argument',node);
       else if(node.kind==='literal'){const type=typeof node.value==='number'?((node.numericKind==='float'||!Number.isInteger(node.value))?FLOAT:{...variable(),numericLiterals:[node.numberSource??String(node.value)]}):this.value(node.value,node);current=push(current,type);if(typeof node.value==='number'&&node.numericKind!=='float'&&Number.isInteger(node.value))this.effectSink.dependencies.push({literalType:type});}
       else if(node.kind==='interpolation') {
         const values=[];for(const f of node.fields.filter(f=>f.empty)){let value;[current,value]=this.pop(current,node);values.unshift(value);}
@@ -1004,8 +1147,12 @@ class Inference {
         node.targetTokens?.forEach((token,i)=>this.traceVariable(token,bindings[i].type));
         const initial=[];if(node.fromStack)for(const name of names){let value;[current,value]=this.pop(current,node);initial.unshift(value);}
         const effectStart=this.effectSink.dependencies.length;
-        const output=this.sequence(node.body,node.updating?current:stack(EMPTY,...initial),new Map(env),bound);
-        if(trace)trace.updateEffects=effects([],this.effectSink.dependencies.slice(effectStart));
+        const body=this.indexUpdateBody(node,env);
+        const output=this.sequence(body,node.updating?current:stack(EMPTY,...initial),new Map(env),bound);
+        if(trace){
+          trace.updateEffects=effects([],this.effectSink.dependencies.slice(effectStart));
+          if(body!==node.body)trace.updateBody=body;
+        }
         if(isBottom(output))current=BOTTOM;
         else {
           const values=names.map(()=>variable());
@@ -1020,9 +1167,11 @@ class Inference {
       } else if(node.kind==='borrow') {
         const binding=env.get(node.owner);if(!binding)throw new StaticTypeError('Unknown borrow target: '+node.owner,node);
         const source=prune(binding.type),reborrow=!binding.mutable&&source.tag==='adt'&&source.name==='mutref';
-        if(!binding.mutable&&!reborrow)throw new StaticTypeError('borrow mut requires a mutable variable or mutable reference',node);
+        if(!binding.mutable&&!reborrow)throw new StaticTypeError('& requires a mutable variable or mutable reference',node);
+        if(binding.mutable&&isMutableReference(source))throw new StaticTypeError('A mutable reference cannot itself be stored in a borrowed variable',node);
         if(this.activeLoans.has(binding.cellKey)||reborrow&&this.suspendedLoans.has(prune(source.args[0])))throw new StaticTypeError('Borrow target is already exclusively borrowed: '+node.owner,node);
         const region=loanRegion(),scope=new Map(env),parent=this.effectSink;scope.locals=new Set(env.locals);
+        if(binding.cellKey)(parent.accesses??=new Set()).add(binding.cellKey);
         scope.set(node.reference,mono(adt('mutref',[region,reborrow?source.args[1]:binding.type])));
         this.traceVariable(node.ownerToken,binding.type);
         this.traceVariable(node.referenceToken,scope.get(node.reference).type);
@@ -1035,8 +1184,15 @@ class Inference {
           if(payload)throw new StaticTypeError('Borrowed capability escapes through an effect payload',node);
           if(trace){trace.borrowRegion=region;trace.borrowOwner=binding.cellKey;trace.borrowEnv=scope;}
         } finally {this.effectSink=parent;if(binding.cellKey)this.activeLoans.delete(binding.cellKey);if(reborrow)this.suspendedLoans.delete(prune(source.args[0]));}
-        parent.dependencies.push({row:local,excludeLoan:region,loanOwner:binding.cellKey,suspendedLoan:reborrow?prune(source.args[0]):null,token:node});
-      } else if(node.kind==='scope') current=this.sequence(node.body,current,new Map(env),bound);
+        const parentRegion=reborrow?prune(source.args[0]):null;
+        if(parentRegion)parent.dependencies.push({row:effects([{name:'borrowMut',args:[parentRegion]}])});
+        parent.dependencies.push({row:local,excludeLoan:region,loanOwner:binding.cellKey,suspendedLoan:parentRegion,token:node});
+      } else if(node.kind==='scope') {
+        if(node.single){
+          const value=this.single(node.body,env,bound,node);
+          current=isBottom(value)?BOTTOM:push(current,value);
+        }else current=this.sequence(node.body,current,new Map(env),bound);
+      }
       else if(node.kind==='case') {
         const output=row();
         for(const branch of node.branches) {
@@ -1130,12 +1286,14 @@ class Inference {
             unify(get,quote(stack(EMPTY,type,args[part.argument]),push(EMPTY,item)),node);
             const result=replace(item,depth+1),never=isBottom(result);
             this.effectSink.dependencies.push({row:get.effects,...(part.optional||node.defaulting?{exclude:['exn']}:{})});
+            const setter=this.definitions.methods.get('setAt');
             const set=never?null:instantiate(this.functions.get('setAt'));
-            if(set){
-              unify(set,quote(stack(EMPTY,type,args[part.argument],result),push(EMPTY,type)),node);
-              this.effectSink.dependencies.push({row:set.effects});
+            const ownedSet=set&&setter?.borrowedReceiver?ownedBorrowMethod(set,setter):set;
+            if(ownedSet){
+              unify(ownedSet,quote(stack(EMPTY,type,args[part.argument],result),push(EMPTY,type)),node);
+              this.effectSink.dependencies.push({row:ownedSet.effects});
             }
-            if(trace){trace.indexPaths??=[];trace.indexPaths[depth]={get,set};}
+            if(trace){trace.indexPaths??=[];trace.indexPaths[depth]={get,set:ownedSet};}
             return never?BOTTOM:type;
           };
           const result=replace(original,0);
@@ -1166,12 +1324,12 @@ class Inference {
         const captured=[...envFree(env)].filter(v=>v.sort!=='row'),input=row(),type=this.labeledBlock(node.body,input,new Map(env),node.blockLabel,node);
         if(captured.length)type.captures=captured;
         current=push(current,type);
-      } else if(env.has(node.value)) {
+      } else if(!node.intrinsicReference&&env.has(node.value)) {
         const scheme=env.get(node.value),type=instantiate(scheme);
         if(this.activeLoans.has(scheme.cellKey))throw new StaticTypeError('Mutable variable is exclusively borrowed: '+node.value,node);
         if(scheme.cellKey)(this.effectSink.accesses??=new Set()).add(scheme.cellKey);
         this.effectSink.dependencies.push({borrowType:type});
-        if(scheme.callable){if(trace)trace.effect=type;current=this.apply(type,current,node);}
+        if(scheme.callable){if(trace)trace.effect=type;current=this.applyBorrowing(type,current,node,env,bound,trace);}
         else {
           this.traceVariable(node,type);
           current=push(current,type);
@@ -1213,11 +1371,21 @@ class Inference {
           const top=prune(current),rest=top.tag==='push'?prune(top.rest):null,condition=rest?.tag==='push'?prune(rest.item):null;
           if(condition?.tag==='quote' && effectView(condition.effects).entries.some(e=>(e.operation||e.name)==='cancel' && (e.target?e.target===node.handlerLabel:!e.skip)))unify(condition.output,push(condition.input,BOOL),node);
         }
-        const effect=instantiate(this.functions.get(node.value)),before=current;
+        let effect=instantiate(this.functions.get(node.value));const before=current;
+        const method=this.definitions?.methods.get(node.value);
+        if(method?.borrowedReceiver){
+          let argument=current;
+          for(let i=0;i<method.inputCount;i++){
+            let value;[argument,value]=this.pop(argument,node);
+            if(i===method.inputCount-1&&!isMutableReference(prune(value)))effect=ownedBorrowMethod(effect,method);
+          }
+        }
         if(node.target)effect.effects=effects(effectView(effect.effects).entries.map(e=>({...e,target:node.target})));
         if(node.handlerLabel){for(const dependency of effect.effects?.dependencies||[])if(dependency.loop)dependency.label=node.handlerLabel;const output=prune(effect.output);if(output.tag==='push' && prune(output.item).tag==='stream')for(const d of prune(output.item).effects.dependencies||[])if(d.loop)d.label=node.handlerLabel;}
         if(trace)trace.effect=effect;
-        current=this.apply(effect,current,node);
+        current=this.definitions?.has(node.value)||method&&!effect.borrowedOriginal
+          ?this.applyBorrowing(effect,current,node,env,bound,trace)
+          :this.apply(effect,current,node);
         if(this.effects.has(node.value)&&!this.effects.get(node.value).rowParameters?.length)for(const v of free(effect.input))if(v.numericLiterals)unify(v,INT,node);
         if(['sort','sortBy','maxi','mini','maxiBy','miniBy','max','min','hpush','hpop'].includes(node.value)) {
           const input=prune(before),key=node.value==='hpush'?input.item:node.value==='hpop'?prune(input.item).args[0]:['sortBy','maxiBy','miniBy'].includes(node.value)?prune(prune(input.item).output).item:node.value==='sort'?prune(prune(current).item).item:['max','min'].includes(node.value)?prune(current).item:prune(prune(current).item).args[0];
@@ -1361,7 +1529,7 @@ class Inference {
 }
 
 function syntaxValue(syntax,parameters){const value=syntaxType(syntax,parameters);if(sortOf(prune(value))!=='value')throw new StaticTypeError('Stack row used as a value type');return value;}
-function syntaxStack(nodes,parameters,base=row()){let result=base;for(const [i,node] of nodes.entries()){if(node.tag==='stack-row'){if(i)throw new StaticTypeError('Stack row must precede stack values');result=syntaxType(node,parameters);}else result=push(result,syntaxValue(node,parameters));}return result;}
+function syntaxStack(nodes,parameters,base=row()){let result=base;for(const [i,node] of nodes.entries()){if(node.tag==='stack-row'){if(i)throw new StaticTypeError('Stack row must precede stack values');result=syntaxType(node,parameters);}else if(node.tag==='borrow-input')result=push(result,{...adt('mutref',[variable(),syntaxValue(node.item,parameters)]),borrowSyntax:true});else result=push(result,syntaxValue(node,parameters));}return result;}
 function syntaxType(syntax,parameters) {
   if(syntax.tag==='stack-sequence')return syntaxStack(syntax.items,parameters,EMPTY);
   if(syntax.tag==='stack-row'){if(!parameters.has(syntax.name))parameters.set(syntax.name,row());const value=parameters.get(syntax.name);if(sortOf(prune(value))!=='row')throw new StaticTypeError('Stack row parameter used as another kind of type');value.keepNativePrefix=true;return value;}
@@ -1386,11 +1554,11 @@ function syntaxType(syntax,parameters) {
   const s=row();
   const result={...quote(syntaxStack(syntax.input,parameters,s),syntax.never?BOTTOM:syntaxStack(syntax.output,parameters,s)),...(syntax.tag==='continuation'?{tag:'continuation'}:{})};
   if(syntax.effects) {
-    result.effects=effects(syntax.effects.map(e=>{
+    result.effects=effects([...borrowEffects(result),...syntax.effects.map(e=>{
       const op=activeFamilies.get(e.name);if(!op)throw new StaticTypeError(`Unknown effect: ${e.name}`);
       if(e.args.length!==(op.parameters?.length||0))throw new StaticTypeError(`Effect ${e.name} requires ${op.parameters?.length||0} type arguments`);
       const args=e.args.map(t=>syntaxType(t,parameters));args.forEach((t,i)=>{if(sortOf(prune(t))!==(op.rowParameters?.includes(op.parameters[i])?'row':'value'))throw new StaticTypeError(`Wrong kind of argument for effect ${e.name}`);});return {name:e.name,args};
-    }));
+    })]);
     if(syntax.effectTail){
       if(!parameters.has(syntax.effectTail))parameters.set(syntax.effectTail,{...variable('effect-row'),explicitEffect:true});
       const tail=parameters.get(syntax.effectTail);if(sortOf(prune(tail))!=='effect-row')throw new StaticTypeError('Effect row parameter used as another kind of type');
@@ -1414,7 +1582,7 @@ function annotation(source, token, dataTypes,extraParameters=[]) {
   const parts=source.split('=>');
   if(parts.length>2)throw new StaticTypeError('Invalid constraint annotation',token);
   const effectSource=parts.at(-1),parameters=new Map(extraParameters.map(n=>[n,variable()]));
-  const tokens=effectSource.match(/\.\.|->|[\[\]{}():,|#!/]|'?[A-Za-z_][A-Za-z0-9_']*/g)||[];
+  const tokens=effectSource.match(/\.\.|->|[&\[\]{}():,|#!/]|'?[A-Za-z_][A-Za-z0-9_']*/g)||[];
   if(tokens.join('')!==effectSource.replace(/\s/g,'')) throw new StaticTypeError('Invalid type annotation',token);
   const parser=typeSyntax(tokens,dataTypes,null,message=>{throw new StaticTypeError(message,token);});
   let depth=0,hasArrow=false;
@@ -1500,6 +1668,7 @@ function prepare(definitions,globalValues,initialized=false) {
   const operators=installOperatorClasses(new Map(definitions.classes||[]),new Map(definitions.methods||[]));resolveInheritance(operators.classes,(message,t)=>{throw new StaticTypeError(message,t);});
   activeClasses=operators.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();
   const inference=new Inference();
+  inference.definitions=definitions;
   inference.classes=activeClasses;
   inference.effects=ioEffects(definitions.effects);activeEffects=inference.effects;activeFamilies=effectFamilies(activeEffects);
   for(const [name,op] of inference.effects){const params=new Map((op.rowParameters||[]).map(p=>[p,row()]));if(op.protected)for(const p of op.parameters||[])params.set(p,variable());if(op.grouped)for(const member of activeFamilies.get(op.group).operations)syntaxType(member.syntax,params);const type=syntaxType(op.syntax,params);type.effects=effects([{name:op.group||name,...(op.grouped?{operation:name}:{}),args:(op.parameters||[]).map(n=>params.get(n))}]);inference.functions.set(name,generalize(type));}
@@ -1512,9 +1681,10 @@ function prepare(definitions,globalValues,initialized=false) {
       ?new Map(dataTypes).set('option',{parameters:["'a"]}):dataTypes;
     const scheme=annotation(`${m.className} ${arguments_}${getter} => ${m.signature}`,m.token,methodTypes,parameters);
     if(m.indexUpdate)unify(stackTail(prune(prune(scheme.type.input).item).input),EMPTY,m.token);
-    if(!scheme.type.effectBound)scheme.type.effects=effects();
+    if(!scheme.type.effectBound)scheme.type.effects=effects(m.borrowedReceiver?borrowEffects(scheme.type):[]);
     const input=[];let t=prune(scheme.type.input);while(t.tag==='push'){input.unshift(prune(t.item));t=prune(t.rest);}
-    const index=input.indexOf(scheme.parameters.get(m.param));
+    const dispatch=scheme.parameters.get(m.param);
+    const index=input.findIndex(type=>type===dispatch||isMutableReference(type)&&prune(type.args[1])===dispatch);
     scheme.type.dispatchType=scheme.parameters.get(m.param);
     scheme.type.dispatchTypes=classParameters(activeClasses.get(m.className)).map(p=>scheme.parameters.get(p));
     m.inputCount=input.length;m.dispatchIndex=index;
@@ -1545,9 +1715,18 @@ function prepare(definitions,globalValues,initialized=false) {
   const rebuild=()=>new Map([...globalValues].map(([name,value])=>[name,inference.scheme(value)]).concat([...initialGlobals]));
   for(const group of components(definitions,globalValues)) {
     inference.globals=rebuild();
+    const borrowingSignatures=new Map();
+    for(const name of group){
+      const clauses=definitions.get(name),signature=clauses.signature;
+      if(typeof signature==='string'&&signature.includes('&')){
+        const declared=annotation(signature,clauses[0].token,definitions.dataTypes);
+        if(borrowEffects(declared.type).length)borrowingSignatures.set(name,declared);
+      }
+    }
     function inferBody(name,effect) {
       for(const clause of definitions.get(name)) {
         const base=row(),args=clause.patterns.map(()=>variable()),env=new Map(inference.globals);
+        if(borrowingSignatures.has(name))unify(stack(base,...args),instantiate(borrowingSignatures.get(name)).input,clause.token);
         env.locals=new Set(patternNames(clause.patterns));
         clause.patterns.forEach((p,i)=>inference.pattern(p,args[i],env));
         const parentSink=inference.effectSink;inference.effectSink=effects();
@@ -1562,7 +1741,7 @@ function prepare(definitions,globalValues,initialized=false) {
       // Discover candidate effects without making recursive calls share the
       // caller's ambient row. Then validate EVERY body against those candidates,
       // allowing only common stack tails (never value types) to vary recursively.
-      for(const name of group){const signature=definitions.get(name).signature,declared=typeof signature==='string'?annotation(signature,definitions.get(name)[0].token,definitions.dataTypes):null;if(declared && !declared.type.effectBound)declared.type.effects=effects();inference.functions.set(name,declared && isBottom(declared.type.output)?declared:generalize(quote(row(),row(),effects())));}
+      for(const name of group){const signature=definitions.get(name).signature,declared=typeof signature==='string'?annotation(signature,definitions.get(name)[0].token,definitions.dataTypes):null;if(declared && !declared.type.effectBound)declared.type.effects=effects();inference.functions.set(name,declared && (borrowingSignatures.has(name)||isBottom(declared.type.output))?declared:generalize(quote(row(),row(),effects())));}
       const candidates=new Map();
       for(const name of group){const effect=quote(row(),row());inferBody(name,effect);candidates.set(name,effect);}
       function rowParameters(t,found=new Set()) {
@@ -1589,13 +1768,14 @@ function prepare(definitions,globalValues,initialized=false) {
         if(name.startsWith('__tc_') && !declared.type.effectBound) {
           if(clauses.signature.each) {
             if(effectView(inferred.type.effects).entries.length)throw new StaticTypeError('each instance must handle its own operations; callback effects are propagated',clauses[0].token);
-          } else declared.type.effectBound=effects();
+          } else declared.type.effectBound=effects(borrowEffects(declared.type));
         }
         checkNeverPromises(inferred.type,declared.type,clauses[0].token);
         if(isBottom(declared.type.output) && !isBottom(inferred.type.output))throw new StaticTypeError('Function annotated ! may return normally',clauses[0].token);
         const bindings=new Map(),checked=instantiate(declared,true,bindings);
         const actualBindings=new Map(),actual=instantiate(inferred,false,actualBindings);
         unify(actual.input,checked.input,clauses[0].token);unify(actual.output,checked.output,clauses[0].token);
+        checkBorrowEscape(actual,inference.globals,clauses[0].token);
         if(!checked.effectBound)checked.effects=actual.effects;
         const unresolvedLiterals=[...actualBindings.values()].map(prune).filter(v=>v.tag==='var' && v.numericLiterals);
         checkEffectPromises(actual,checked,clauses[0].token);
@@ -1612,6 +1792,7 @@ function prepare(definitions,globalValues,initialized=false) {
         const restore=new Map([...bindings].map(([v,fresh])=>[fresh,v]));
         published.set(name,{...declared,type:clone(checked,restore)});
       } else {
+        checkBorrowEscape(inferred.type,inference.globals,clauses[0].token);
         defaultNumericLiterals(inferred.vars,clauses[0].token);
         published.set(name,inferred);
       }
@@ -1694,7 +1875,7 @@ function executionTypes(base,definitions) {
   const activate=()=>{activeClasses=base.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();activeEffects=base.effects;activeFamilies=effectFamilies(activeEffects);};
   function fresh() {
     activate();const inf=new Inference();
-    Object.assign(inf,{functions:base.functions,globals:base.globals,constructors:base.constructors,dataTypes:base.dataTypes,effects:base.effects,trace:new Map(),quotations:new Map(),hostTypes});return inf;
+    Object.assign(inf,{definitions,functions:base.functions,globals:base.globals,constructors:base.constructors,dataTypes:base.dataTypes,effects:base.effects,trace:new Map(),quotations:new Map(),hostTypes});return inf;
   }
   function target(node,effect) {
     activate();const method=definitions.methods.get(node.value);if(method.specialCast)return castInfo(definitions,node,effect).target;let type=prune(effect?.dispatchType||variable());if(type.numericLiterals){unify(type,INT,node);type=prune(type);}
@@ -1736,7 +1917,9 @@ function executionTypes(base,definitions) {
     const inf=fresh(),type=inf.value(value);unify(type,effect);return inf.trace;
   }
   function runtimeCall(node,values) {
-    const inf=fresh(),effect=instantiate(inf.functions.get(node.value));
+    const inf=fresh(),method=definitions.methods?.get(node.value);
+    let effect=instantiate(inf.functions.get(node.value));
+    if(method?.borrowedReceiver&&values.at(-method.inputCount)?.kind!=='mutref')effect=ownedBorrowMethod(effect,method);
     const input=stack(EMPTY,...values.map(v=>v?.native||v?.kind==='continuation'?variable():inf.value(v,node)));
     unify(input,effect.input,node);return {input,effect};
   }
@@ -1744,9 +1927,13 @@ function executionTypes(base,definitions) {
     for(const node of nodes) {
       const info=trace?.get(node);if(!info)continue;
       if(node.kind==='quote'||node.kind==='local-function')continue;
+      if(info.borrowCall||info.application){validate(info.borrowCall||info.application,trace,seen);continue;}
       let name=node.value,callEffect=info.effect;
       if(node.kind==='literal'&&typeof node.value==='number'&&node.numericKind!=='float'&&Number.isInteger(node.value)){const literal=integerLiteralInfo(definitions,node,prune(info.output).item);if(literal.conversion){name=literal.conversion.target;callEffect=literal.effect;}}
-      if(definitions.methods?.has(name)&&info.effect?.dispatchType)name=target(node,info.effect);
+      if(definitions.methods?.has(name)&&info.effect?.dispatchType){
+        name=target(node,info.effect);
+        if(name!==node.value)callEffect=callEffect.borrowedOriginal||callEffect;
+      }
       if(definitions.has(name)&&callEffect) {
         const key=name+':'+formatType(callEffect);if(seen.has(key))continue;seen.add(key);
         for(const c of definitions.get(name))validate([...(c.guard||[]),...c.body],clause(c,callEffect),seen);
@@ -1776,7 +1963,7 @@ export function loweringTypes(definitions) {
   function analyze(nodes,input,env,blockLabel=null) {
     activeClasses=base.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();activeEffects=base.effects;activeFamilies=effectFamilies(activeEffects);
     const inference=new Inference();
-    inference.functions=base.functions;inference.globals=base.globals;inference.constructors=base.constructors;inference.dataTypes=base.dataTypes;
+    inference.definitions=definitions;inference.functions=base.functions;inference.globals=base.globals;inference.constructors=base.constructors;inference.dataTypes=base.dataTypes;
     inference.effects=base.effects;inference.trace=new Map();
     const type=blockLabel?inference.labeledBlock(nodes,input,env,blockLabel,nodes[0]):null;
     const output=type?type.output:inference.sequence(nodes,input,env);

@@ -87,7 +87,7 @@ export function lex(source, file = '<input>', startLine=1, startCol=1) {
       const rest = source.slice(i);
       const signed = c === '-' && (i === 0 || /[\s([{;,]/.test(source[i - 1]) || [':','..','..=','<-','<<-'].includes(tokens.at(-1)?.value));
       const number = rest.match(signed ? /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/ : /^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/);
-      const match = number || rest.match(/^(?:@[a-zA-Z_][a-zA-Z0-9_]*|\.<<\.|\.>>\.|\.&\.|\.\|\.|\?\?<-|\?\?=|\?\?|&&|\|\||\.\??(?=\[)|\.\.=|\.\.|\.\d+|\.[a-zA-Z_][a-zA-Z0-9_']*|=>|->>|->|<<-|<-|:=|::|==|\/=|<=|>=|\+\+|\$+\d*|[~?:|!+\-*\/%^<>=]|'[a-z][a-zA-Z0-9_']*|[a-zA-Z_][a-zA-Z0-9_']*)/);
+      const match = number || rest.match(/^(?:@[a-zA-Z_][a-zA-Z0-9_]*|\.<<\.|\.>>\.|\.&\.|\.\|\.|\.\*|\?\?<-|\?\?=|\?\?|&&|\|\||\.\??(?=\[)|\.\.=|\.\.|\.\d+|\.[a-zA-Z_][a-zA-Z0-9_']*|=>|->>|->|<<-|<-|:=|::|==|\/=|<=|>=|\+\+|\$+\d*|[&~?:|!+\-*\/%^<>=]|'[a-z][a-zA-Z0-9_']*|[a-zA-Z_][a-zA-Z0-9_']*)/);
       if (!match) throw new LanguageError(`Unexpected character: ${c}`, token);
       for (let j = 0; j < match[0].length; j++) token.value += advance();
       if (/^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(token.value)) {
@@ -178,6 +178,8 @@ function layoutQuotations(tokens) {
 }
 
 let nextStackCapture=0;
+let nextDereferenceUpdate=0;
+let nextParallelUpdate=0;
 const receiverFirstUpdates = new Set(['vpush','push','Push','qpush','qpushFront','hpush','sinsert','sremove']);
 
 function parseTokens(tokens, inherited = null, constructors = new Map()) {
@@ -239,20 +241,40 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
       }
       return -1;
     };
-    const updateAt=start=>{
-      const target=t=>t?.kind==='word'&&identifier.test(t.value)&&!BUILTINS.has(t.value)&&!['_','mut','data','mask','with'].includes(t.value);
-      let j=start;if(!target(tokens[j]))return -1;
-      j++;
-      if(tokens[j]?.kind==='word' && tokens[j].value.startsWith('.')) {
-        while(tokens[j]?.kind==='word' && tokens[j].value.startsWith('.')) {
-          const part=tokens[j++];if(['.','.?'].includes(part.value)) {if(tokens[j++]?.kind!=='[')return -1;let depth=1;while(j<tokens.length&&depth){if(tokens[j].kind==='[')depth++;if(tokens[j].kind===']')depth--;j++;}}
+    const updateTarget=start=>{
+      const token=tokens[start];
+      if(token?.kind!=='word'||!identifier.test(token.value)||BUILTINS.has(token.value)||['_','mut','data','mask','with'].includes(token.value))return null;
+      let end=start+1;
+      while(tokens[end]?.kind==='word'&&tokens[end].value.startsWith('.')){
+        const part=tokens[end++];
+        if(!['.','.?'].includes(part.value))continue;
+        if(tokens[end++]?.kind!=='[')return null;
+        let depth=1;
+        while(end<tokens.length&&depth){
+          if(tokens[end].kind==='[')depth++;
+          if(tokens[end].kind===']')depth--;
+          end++;
         }
-        return ['<<-','!','??<-'].includes(tokens[j]?.value)?j:-1;
+        if(depth)return null;
       }
-      while(tokens[j]?.kind===',' && target(tokens[j+1])){j+=2;}
-      return tokens[j]?.kind==='word' && ['<<-','!','??<-'].includes(tokens[j].value)?j:-1;
+      return {token,path:tokens.slice(start+1,end),end};
     };
-    const statement = () => leftDeclarationAt(tokens,i)>=0 || updateAt(i)>=0 || definitionAt(i)>=0 || tokens[i]?.kind === 'word' && (tokens[i].value === 'mut' || identifier.test(tokens[i].value) && tokens[i+1]?.kind === 'word' && ['<<-', '!', '??<-'].includes(tokens[i+1].value));
+    const updateAt=start=>{
+      const first=updateTarget(start);
+      if(!first)return null;
+      const targets=[first];
+      let end=first.end;
+      while(tokens[end]?.kind===','){
+        const next=updateTarget(end+1);
+        if(!next)break;
+        targets.push(next);end=next.end;
+      }
+      const op=tokens[end]?.value;
+      if(op==='!'||['<<-','??<-'].includes(op)&&(targets.length===1||targets.every(t=>!t.path.length)))
+        return {targets,end};
+      return null;
+    };
+    const statement = () => leftDeclarationAt(tokens,i)>=0 || updateAt(i) || definitionAt(i)>=0 || tokens[i]?.kind === 'word' && (tokens[i].value === 'mut' || identifier.test(tokens[i].value) && tokens[i+1]?.kind === 'word' && ['<<-', '!', '??<-'].includes(tokens[i+1].value));
     const boundary = () => done() || [';',';;',','].includes(tokens[i].kind) || statement() || (tokens[i].kind === 'word' && ['->','->>'].includes(tokens[i].value));
     function slot(t) {
       const match=t.value.match(/^(_+|\$+)(\d*)$/),depth=match[1].length-1,index=Number(match[2]||0),peek=t.value[0]==='$';
@@ -338,12 +360,13 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
         if(tokens[i]?.kind==='{'){const opener=tokens[i++];return [{...t,kind:'quote',labelName:t.value.slice(1),body:scope('}',opener,{parents:[context,...context.parents||[]]})}];}
         return [{...t,kind:'label',name:t.value.slice(1),body:expression()}];
       }
-      if(t.kind==='word' && t.value==='borrow') {
-        if(tokens[i++]?.value!=='mut')throw new LanguageError('Expected borrow mut variable as reference { body }',t);
-        const owner=tokens[i++],as=tokens[i++],reference=tokens[i++],opener=tokens[i++];
-        if(owner?.kind!=='word'||!identifier.test(owner.value)||as?.value!=='as'||reference?.kind!=='word'||!identifier.test(reference.value)||opener?.kind!=='{')throw new LanguageError('Expected borrow mut variable as reference { body }',t);
-        return [{...t,kind:'borrow',owner:owner.value,reference:reference.value,ownerToken:owner,referenceToken:reference,body:scope('}',opener,{parents:context.parents})}];
+      if(t.kind==='word' && t.value==='&') {
+        const owner=tokens[i++];
+        if(owner?.kind!=='word'||!identifier.test(owner.value)||owner.value==='_'||owner.line!==t.endLine||owner.col!==t.endCol)
+          throw new LanguageError('Expected a variable immediately after &',t);
+        return [{...t,kind:'borrow-argument',owner:owner.value,ownerToken:owner,endCol:owner.endCol}];
       }
+      if(t.kind==='word' && t.value==='.*')return [{...t,value:'readRef',sourceName:'.*',intrinsicReference:true}];
       if(t.kind==='word' && t.value==='mask') {
         const operation=tokens[i++];if(operation?.kind!=='word'||operation.value.startsWith('@'))throw new LanguageError('mask requires an effect operation',t);
         let targetLabel=null;if(tokens[i]?.value?.startsWith?.('@'))targetLabel=tokens[i++].value.slice(1);
@@ -493,10 +516,72 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
       const start=tokens[i],parts=primary();let previous=tokens[i-1];
       while(!done()) {
         if(tokens[i]?.value==='with'){const token=tokens[i++];parts.push(...withBody(token));previous=tokens[i-1];continue;}
-        if(tokens[i].kind==='word' && /^\.(?:[a-zA-Z_]|[0-9]|\?$|$)/.test(tokens[i].value) && tokens[i].line===previous.endLine && tokens[i].col===previous.endCol){parts.push(...primary());previous=tokens[i-1];continue;}
+        if(tokens[i].kind==='word' && /^\.(?:[a-zA-Z_0-9*]|\?$|$)/.test(tokens[i].value) && tokens[i].line===previous.endLine && tokens[i].col===previous.endCol){parts.push(...primary());previous=tokens[i-1];continue;}
         break;
       }
       return parts.length>1?[{...start,kind:'scope',body:parts,access:true}]:parts;
+    }
+    function dereferenceUpdate(target,access,operator,rhs,fromStack=false) {
+      const name=`@deref${nextDereferenceUpdate++}`,updating=operator.value==='!';
+      const word=value=>({...operator,kind:'word',value});
+      const path=access.slice(1);
+      let body;
+      if(path.length){
+        const replacement=operator.value==='??<-'?'??=':updating?'!':'=';
+        const update=[word('with'),{...operator,kind:'{',value:'{'},...path,word(replacement),
+          ...rhs,{...operator,kind:'}',value:'}'}];
+        body=[word(name),...parseTokens(update,context,constructors)];
+      }else{
+        if(operator.value==='??<-')throw new LanguageError('??<- requires an indexed mutable variable',operator);
+        body=parseTokens(updating?modification(rhs):rhs,updating?{parents:context.parents}:context,constructors);
+        if(updating)body.unshift(word(name));
+      }
+      const intrinsic=value=>({...word(value),intrinsicReference:true});
+      return {...target,kind:'scope',dereferenceModification:updating&&!path.length,body:[{...target},intrinsic('readRef'),
+        {...operator,kind:'bind',names:[name],patterns:[word(name)],mutable:[true]},
+        {...operator,kind:'update',name,names:[name],updating,fromStack,body},
+        {...target},word(name),intrinsic('writeRef')]};
+    }
+    function parallelPathUpdate(targets,operator,rhs) {
+      const word=value=>({...operator,kind:'word',value});
+      const fresh=()=>`@update${nextParallelUpdate++}`;
+      const bind=names=>({...operator,kind:'bind',names,patterns:names.map(word),mutable:names.map(()=>false)});
+      const groups=new Map(),body=[],replacements=[];
+      for(const {token,path} of targets){
+        let group=groups.get(token.value);
+        if(!group){group={token,patches:[]};groups.set(token.value,group);}
+        else if(!path.length||group.replacement)throw new LanguageError('Cannot update a variable and another target rooted in it',token);
+        const replacement=fresh();
+        replacements.push(replacement);
+        if(!path.length){
+          body.push({...token});
+          group.replacement=replacement;
+          continue;
+        }
+        const [access]=parseTokens([token,...path],context,constructors);
+        if(!access?.access)throw new LanguageError('Expected a field or index update target',token);
+        body.push({...access.body[0]});
+        const steps=[],fields=[];
+        for(const step of access.body.slice(1)){
+          if(step.kind==='list-index'&&!step.optional&&!step.sliceMethod){
+            const index=fresh();
+            body.push({...step,kind:'scope',single:true},bind([index]),{...step,body:[word(index)]});
+            steps.push({kind:'list-index',argument:fields.length});
+            fields.push({body:[word(index)]});
+          }else if(step.kind==='field'||step.kind==='tuple-index'){
+            body.push(step);
+            steps.push(step.kind==='field'?{kind:step.kind,name:step.name}:{kind:step.kind,index:step.index});
+          }else throw new LanguageError('Parallel updates require ordinary field or index targets',step);
+        }
+        group.patches.push({...operator,kind:'path-update',path:steps,fields:[...fields,{body:[word(replacement)]}]});
+      }
+      body.push(...parseTokens(rhs,{parents:context.parents},constructors),bind(replacements));
+      for(const {token,replacement,patches} of groups.values()){
+        if(replacement)body.push(word(replacement));
+        else body.push({...token},...patches);
+      }
+      const names=[...groups.keys()];
+      return {...targets[0].token,kind:'update',name:names[0],names,targetTokens:[...groups.values()].map(g=>g.token),updating:true,body};
     }
     function expression(min = 0) {
       // Juxtaposition forms an operand command sequence before infix parsing.
@@ -584,14 +669,25 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
         continue;
       }
       const update=updateAt(i);
-      if(update>=0) {
-        const access=tokens[i+1]?.value?.startsWith?.('.')?tokens.slice(i+1,update):null;
-        const targets=access?[tokens[i]]:tokens.slice(i,update).filter(t=>t.kind!==','),operator=tokens[update];i=update+1;
+      if(update) {
+        const operator=tokens[update.end];i=update.end+1;
+        let rhs=initializer(operator);
+        if(update.targets.length>1&&update.targets.some(t=>t.path.length)){
+          nodes.push(parallelPathUpdate(update.targets,operator,rhs));
+          if(i<tokens.length && ![';',';;',','].includes(tokens[i].kind) && tokenLine(tokens[i])>tokenLine(operator))startClause(tokens[i]);
+          continue;
+        }
+        const access=update.targets[0].path.length?update.targets[0].path:null;
+        const targets=update.targets.map(t=>t.token);
         for(const name of targets)if(['_','mut','data','mask','with'].includes(name.value)||BUILTINS.has(name.value))throw new LanguageError('Expected a variable name',name);
         const names=targets.map(t=>t.value);
         if(new Set(names).size!==names.length)throw new LanguageError('Duplicate assignment target',targets[0]);
         // Reassignment and modification bind less tightly than comma.
-        let rhs=initializer(operator);
+        if(access?.[0]?.value==='.*'){
+          nodes.push(dereferenceUpdate(targets[0],access,operator,rhs));
+          if(i<tokens.length && ![';',';;',','].includes(tokens[i].kind) && tokenLine(tokens[i])>tokenLine(operator))startClause(tokens[i]);
+          continue;
+        }
         if(operator.value==='??<-'&&!access)throw new LanguageError('??<- requires an indexed mutable variable',operator);
         if(access)rhs=[targets[0],{...operator,kind:'word',value:'with'},{...operator,kind:'{',value:'{'},...access,{...operator,kind:'word',value:operator.value==='!'?'!':operator.value==='??<-'?'??=':'='},...rhs,{...operator,kind:'}',value:'}'}];
         if(operator.value==='!'&&!access) {
@@ -599,7 +695,10 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
           rhs=[...prefix,{...operator,kind:';',value:';'},...(names.length===1?modification(rhs):rhs)];
         }
         const updating=operator.value==='!';
-        nodes.push({...targets[0],kind:'update',name:names[0],names,targetTokens:targets,updating,body:parseTokens(rhs,updating&&!access?{parents:context.parents}:context,constructors)});
+        const body=parseTokens(rhs,updating&&!access?{parents:context.parents}:context,constructors);
+        const path=body[0]?.access&&body[0].body[1];
+        const indexed=updating&&access&&path?.kind==='path-update'&&path.path.length===1&&path.path[0].kind==='list-index';
+        nodes.push({...targets[0],kind:'update',name:names[0],names,targetTokens:targets,updating,body,...(indexed?{indexed:true}:{})});
         if(i<tokens.length && ![';',';;',','].includes(tokens[i].kind) && tokenLine(tokens[i])>tokenLine(operator))startClause(tokens[i]);
         continue;
       }
@@ -611,8 +710,11 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
         const access=parts[1]?.value?.startsWith?.('.')?parts.slice(1):null,targets=access?[parts[0]]:parts.filter(t=>t.kind!==',');
         if(!targets.length||targets.some(t=>t.kind!=='word'||!identifier.test(t.value)||['_','mut'].includes(t.value)||BUILTINS.has(t.value))||access?.some(t=>t.kind===','))throw new LanguageError('->> requires variable names or one field/index target',arrow);
         const names=targets.map(t=>t.value);if(new Set(names).size!==names.length)throw new LanguageError('Duplicate assignment target',arrow);
-        const body=access?parseTokens([targets[0],{...arrow,value:'with'},{...arrow,kind:'{',value:'{'},...access,{...arrow,value:'='},{...arrow,value:'_'},{...arrow,kind:'}',value:'}'}],null,constructors):[];
-        nodes.push({...arrow,kind:'update',names,name:names[0],targetTokens:targets,body,fromStack:true});
+        if(access?.[0]?.value==='.*')nodes.push(dereferenceUpdate(targets[0],access,arrow,access.length===1?[]:[{...arrow,value:'_'}],true));
+        else {
+          const body=access?parseTokens([targets[0],{...arrow,value:'with'},{...arrow,kind:'{',value:'{'},...access,{...arrow,value:'='},{...arrow,value:'_'},{...arrow,kind:'}',value:'}'}],null,constructors):[];
+          nodes.push({...arrow,kind:'update',names,name:names[0],targetTokens:targets,body,fromStack:true});
+        }
         if(!done()&&![';',';;',','].includes(tokens[i].kind))startClause(tokens[i]);continue;
       }
       if (tokens[i].kind === 'word' && tokens[i].value === '->') {
@@ -988,7 +1090,10 @@ export function compile(source, file = '<input>', previous = new Map(), { checkT
       if(member[1]?.value!==':'||!opName||!/^[a-z][A-Za-z0-9_']*$/.test(opName.value))throw new LanguageError('Effect operation requires name : signature',opName||token);
       if(definitions.effects.has(opName.value)||definitions.has(opName.value)||BUILTINS.has(opName.value)||definitions.constructors.has(opName.value)||globals.has(opName.value)||families.has(opName.value))throw new LanguageError(`Effect operation name already used: ${opName.value}`,opName);
       const parser=typeSyntax(member.slice(2).map(t=>t.value),definitions.dataTypes,new Set(parameters),m=>{throw new LanguageError(m,opName);});
-      const syntax=parser.effect();if(opName.value==='break'&&(!syntax.never||parameters.length!==1||rowParameters.length!==1||syntax.input.length!==1||syntax.input[0].tag!=='stack-row'||syntax.input[0].name!==rowParameters[0]))throw new LanguageError('break requires one stack row parameter and consumes that row without returning',opName);if(!parser.done())throw new LanguageError('Unexpected effect signature token',opName);
+      const syntax=parser.effect();
+      if(syntax.input.some(t=>t.tag==='borrow-input'||t.tag==='adt'&&t.name==='mutref'))
+        throw new LanguageError('An effect cannot take a mutable reference',opName);
+      if(opName.value==='break'&&(!syntax.never||parameters.length!==1||rowParameters.length!==1||syntax.input.length!==1||syntax.input[0].tag!=='stack-row'||syntax.input[0].name!==rowParameters[0]))throw new LanguageError('break requires one stack row parameter and consumes that row without returning',opName);if(!parser.done())throw new LanguageError('Unexpected effect signature token',opName);
       const visit=t=>{if(t&&typeof t==='object'){if(t.tag==='param'||t.tag==='stack-row')used.add(t.name);if(typeof t.tail==='string')used.add(t.tail);Object.values(t).forEach(v=>Array.isArray(v)?v.forEach(visit):visit(v));}};visit(syntax);
       const operation={name:opName.value,parameters,rowParameters,syntax,inputCount:syntax.input.filter(t=>t.tag!=='stack-row').length,outputCount:syntax.output.length,never:!!syntax.never,token:opName,...(grouped?{group:name.value,grouped:true}:{})};
       definitions.effects.set(opName.value,operation);ops.push(operation);
@@ -1396,6 +1501,47 @@ export class VM {
       `${side} operand of ${operator.value} must consume 0 and produce 1 value; produced ${local.length}`, operator);
     return local[0];
   }
+  *callWithOwnedReceiver(target,values,effect,token) {
+    const cell={kind:'cell',value:values[0]},ref={kind:'mutref',cell,live:true};
+    const args=[ref,...values.slice(1)],call={...token,kind:'word',value:target};
+    if(effect){
+      let input=typeIR.prune(effect.input);
+      for(let i=1;i<values.length;i++)input=typeIR.prune(input.rest);
+      ref.region=typeIR.prune(input.item).args[0];
+    }
+    try{yield* this.run([call],args,new Map(this.globals),new Map(),effect?new Map([[call,{input:effect.input,effect}]]):undefined);}
+    finally{ref.live=false;}
+    values.splice(0,values.length,cell.value,...args);
+  }
+  *borrowedMethod(node,method,stack,effect,reuse) {
+    this.need(stack,method.inputCount,node);
+    const args=stack.splice(-method.inputCount),ref=args[0]?.kind==='mutref'?args[0]:null;
+    if(ref&&!ref.live)throw new LanguageError('Borrowed reference is outside its lifetime',node);
+    const receiver=ref?ref.cell.value:args[0],key=runtimeTypeKey(receiver),dispatch=this.typePlan.dispatch;
+    const target=dispatch&&effect?dispatch.target(node,effect):
+      this.definitions.classes.get(method.className).instances.get(key)?.implementations.get(node.value);
+    if(target&&target!==node.value){
+      if(ref){
+        const call={...node,value:target};
+        yield* this.run([call],args,new Map(this.globals),new Map(),effect?new Map([[call,{input:effect.input,effect}]]):undefined);
+      }else yield* this.callWithOwnedReceiver(target,args,effect?.borrowedOriginal,node);
+      stack.push(...args);
+      return;
+    }
+    const owned=ref&&effect?ownedBorrowMethod(effect,method):effect;
+    args[0]=receiver;
+    if(method.indexUpdate){
+      const call={...node,value:'__tc_'+node.value};
+      yield* this.run([call],args,new Map(this.globals),new Map(),owned?new Map([[call,{input:owned.input,effect:owned}]]):undefined);
+    }else {
+      const operation=method.collectionOperation?collectionOperationWord(node.value,key):node.value;
+      if(!operation)throw new LanguageError(`No instance: ${method.className} ${key}`,node);
+      yield* BUILTINS.get(operation)(this,args,{...node,indexEffect:owned,reuseVector:!ref&&reuse});
+      if(node.value==='pop')args.reverse();
+    }
+    if(ref)yield* BUILTINS.get('writeRef')(this,[ref,args.shift()],node);
+    stack.push(...args);
+  }
   *run(nodes, stack, env, missing = new Map(), trace = this.currentTrace) {
     const previousTrace=this.currentTrace;
     let ownershipPlan=this.irReusePlans?.get(trace);
@@ -1408,6 +1554,7 @@ export class VM {
         this.currentTrace=trace;const dispatch=this.typePlan.dispatch;let info=trace?.get(t);
         if(dispatch&&!info&&t.kind==='word'&&!env.has(t.value)&&(this.definitions.has(t.value)||this.definitions.methods?.has(t.value)))info=dispatch.runtimeCall(t,stack);
         if(dispatch&&info)dispatch.observe(stack,info.input);
+        if(info?.borrowCall){yield* this.run(info.borrowCall,stack,new Map(env),missing);continue;}
         if(t.kind==='capture') {
           const slots=t.slots;
           if(slots.length) {
@@ -1420,6 +1567,11 @@ export class VM {
           continue;
         }
         if (++this.steps > this.maxSteps) throw new LanguageError('Execution step limit exceeded', t);
+        const method=t.kind==='word'&&!env.has(t.value)&&this.definitions.methods?.get(t.value);
+        if(method?.borrowedReceiver){
+          yield* this.borrowedMethod(t,method,stack,info?.effect,this.vectorReuse.has(t)||ownershipPlan?.lookup.get(t)?.ownership?.mode==='move');
+          continue;
+        }
         if(t.kind==='reference')stack.push(missing.references.get(t));
         else if (t.kind === 'missing') {
           if (missing.has(t)) stack.push(missing.get(t));
@@ -1445,13 +1597,16 @@ export class VM {
           });
           if(t.fromStack)this.need(stack,names.length,t);
           const result=t.updating?stack:t.fromStack?stack.splice(-names.length):[];
-          yield* this.run(t.body,result,new Map(env),missing);
+          yield* this.run(info?.updateBody||t.body,result,new Map(env),missing);
           if(!t.updating&&result.length!==names.length)throw new LanguageError(`Assignment requires ${names.length} value(s); produced ${result.length}`,t);
           this.need(result,names.length,t);
           const values=result.splice(-names.length);
           cells.forEach((cell,i)=>{if(!this.journal.has(cell))this.journal.set(cell,cell.value);cell.value=values[i];});
         }
-        else if (t.kind === 'scope') yield* this.run(t.body, stack, new Map(env), missing);
+        else if (t.kind === 'scope') {
+          if(t.single)stack.push(yield* this.operand(t.body,env,missing,t,'Update index'));
+          else yield* this.run(t.body,stack,new Map(env),missing);
+        }
         else if(t.kind==='case') {
           let selected=false;
           for(const branch of t.branches) {
@@ -1476,7 +1631,7 @@ export class VM {
         }
         else if(t.kind==='application') {
           const [head,...args]=t.body;
-          yield* this.run([...args,head],stack,env,missing);
+          yield* this.run(info?.application||[...args,head],stack,env,missing);
         }
         else if (t.kind === 'binary' || t.kind==='comparison-chain') {
           const holes = missingOperands([t]).filter(hole => !missing.has(hole));
@@ -1525,10 +1680,11 @@ export class VM {
         }
         else if(t.kind==='borrow'){
           const owner=env.get(t.owner),parent=owner?.kind==='mutref'?owner:null,cell=parent?parent.cell:owner;
-          if(cell?.kind!=='cell'||parent&&!parent.live)throw new LanguageError('borrow mut requires a live mutable variable or reference',t);
+          if(cell?.kind!=='cell'||parent&&!parent.live)throw new LanguageError('& requires a live mutable variable or reference',t);
+          if(!parent&&cell.borrowed)throw new LanguageError('Variable is already exclusively borrowed',t);
           const ref={kind:'mutref',cell,live:true,region:info?.borrowRegion},local=new Map(env);local.set(t.reference,ref);
-          if(parent)parent.live=false;
-          try{yield* this.run(t.body,stack,local,missing);}finally{ref.live=false;if(parent)parent.live=true;}
+          if(parent)parent.live=false;else cell.borrowed=true;
+          try{yield* this.run(t.body,stack,local,missing);}finally{ref.live=false;if(parent)parent.live=true;else cell.borrowed=false;}
         }
         else if(t.kind==='record') {
           const holes=missingOperands([t]).filter(h=>!missing.has(h));
@@ -1606,7 +1762,7 @@ export class VM {
           stack.push(items);
         }
         else if (t.kind === 'quote') stack.push({ kind: 'closure', body: t.body, env: new Map(env),...(t.blockLabel?{blockLabel:t.blockLabel,labelName:t.labelName}:{}) });
-        else if (env.has(t.value)) {
+        else if (!t.intrinsicReference&&env.has(t.value)) {
           const value=env.get(t.value);
           if(value?.kind==='local-function')yield* this.run(value.body,stack,new Map(value.env),new Map(),dispatch&&info?.effect?dispatch.local(value,info.effect):undefined);
           else stack.push(value?.kind==='cell'?value.value:value);
@@ -1911,7 +2067,7 @@ for(const [name,count] of Object.entries(collectionOperations))define(name,count
 define('readRef',1,(vm,s,t)=>{const ref=s.pop();if(ref?.kind!=='mutref'||!ref.live)throw new LanguageError('Borrowed reference is outside its lifetime',t);s.push(ref.cell.value);});
 define('writeRef',2,(vm,s,t)=>{const value=s.pop(),ref=s.pop();if(ref?.kind!=='mutref'||!ref.live)throw new LanguageError('Borrowed reference is outside its lifetime',t);if(!vm.journal.has(ref.cell))vm.journal.set(ref.cell,ref.cell.value);ref.cell.value=value;});
 export const builtinNames = () => [...BUILTINS.keys()].filter(name=>!name.startsWith('__')).sort();
-import { checkDefinitions, checkExpression, inferExpression, missingOperands, typeIR } from '../types/types.mjs';
+import { checkDefinitions, checkExpression, inferExpression, missingOperands, ownedBorrowMethod, typeIR } from '../types/types.mjs';
 export { StaticTypeError } from '../types/types.mjs';
 
 
@@ -1979,7 +2135,12 @@ const vectorOffset=(index,length)=>index<0?length+index:index;
 for(const name of ['at','setAt'])define(name,name==='at'?2:3,function*(vm,s,t){
  const count=name==='at'?2:3,values=s.splice(-count),container=values[0],index=values[1];
  const target=vm.definitions.classes?.get(name==='at'?'indexGet':'indexSet')?.instances.get(runtimeTypeKey(container))?.implementations.get(name);
- if(target){const call={...t,kind:'word',value:target},effect=t.indexEffect;yield* vm.run([call],values,new Map(vm.globals),new Map(),effect?new Map([[call,{input:effect.input,effect}]]):undefined);s.push(values[0]);return;}
+ if(target){
+   const call={...t,kind:'word',value:target},effect=t.indexEffect;
+   if(effect?.borrowedOriginal)yield* vm.callWithOwnedReceiver(target,values,effect.borrowedOriginal,t);
+   else yield* vm.run([call],values,new Map(vm.globals),new Map(),effect?new Map([[call,{input:effect.input,effect}]]):undefined);
+   s.push(values[0]);return;
+ }
  if(container?.kind==='dict'){const hash=yield* vm.hashValue(index,t),found=dictGet(container,index,hash,equal);if(name==='at'){if(!found){yield {operation:ioEffects().get('exn'),args:['Dictionary key not found: '+format(index)],token:t};throw new LanguageError('Non-returning effect returned',t);}s.push(found.value);}else s.push(dictSet(container,index,values[2],hash,equal));return;}
  const xs=typeof container==='string'?new TextEncoder().encode(container):vm.expect(container,'list',t);
  const offset=typeof container==='string'?index:vectorOffset(index,xs.length);

@@ -39,6 +39,23 @@ test('field and index updates accept comma commands and preserve aliases',()=>{
  assert.deepEqual(run('main = #(1,2) -> mut t; t.0 ! + 1, * 3; t.0').stack,[6]);
 });
 
+test('parallel path updates evaluate indices once and commit after the RHS succeeds',()=>{
+ const source=`main =
+  mut a <- [10,20,30]
+  mut calls <- 0
+  next = calls ! + 1; calls - 1;;
+  a.[next], a.[next] ! _, _1
+  catch {a.[0], a.[9] ! swap; 0}; drop
+  catch {a.[0], a.[1] ! exn "stop"; 0}; drop
+  mut r <- {x: 8}
+  a.[2], r.x ! swap
+  a, r.x, calls
+`;
+ assert.deepEqual(run(source).stack,[[20,10,8],30,2]);
+ assert.deepEqual(run('main = mut a <- [1,2]; a.[0], a.[0] ! swap; a').stack,[[1,2]]);
+ assert.throws(()=>compile('main = a <- [1,2]; a.[0], a.[1] ! swap'),/immutable/);
+});
+
 test('modifications consume the current stack and leave surplus values in order',()=>{
  assert.deepEqual(run('main = [] -> mut v; [1,2,3]; each {v ! vpush}; v').stack,[[1,2,3]]);
  assert.deepEqual(run('main = 1 -> mut x; 2 -> mut y; 3; x, y ! _2, _1, _; x, y').stack,[3,1,2]);
@@ -59,7 +76,8 @@ test('Go and VM agree on uniform comma precedence for mutable updates',()=>{
   f mut z = z ! + 1, * 2; z;; print (f 5);
   [] -> mut v; [1,2,3]; each {v ! vpush}; print v;
   [[1]] -> mut rows; 2; rows.[0] ! vpush; print rows;
-  [10] -> mut xs; 8; xs.?[9] ! swap; print; 9; xs.?[0] ! swap; print; print xs`;
+  [10] -> mut xs; 8; xs.?[9] ! swap; print; 9; xs.?[0] ! swap; print; print xs;
+  mut ys <- [10,20,30]; ys.[0], ys.[2] ! swap; ys.[1] ! + 2; print ys`;
  const {p,output}=run(source),dir=mkdtempSync(join(tmpdir(),'nyanco-reassign-'));
  try{const file=join(dir,'main.go'),exe=join(dir,'main.exe');writeFileSync(file,transpileGo(p));const build=spawnSync('go',['build','-o',exe,file],{encoding:'utf8',windowsHide:true,timeout:120000});assert.equal(build.status,0,build.stderr);const result=spawnSync(exe,[],{encoding:'utf8',windowsHide:true,timeout:15000});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,output.join('\n')+'\n');}finally{rmSync(dir,{recursive:true,force:true});}
 });

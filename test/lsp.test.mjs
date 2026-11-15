@@ -55,6 +55,8 @@ test('formatting honors indentation, preserves layout and returns a UTF-16 edit'
   assert.equal(format('ranges n=0..n,0..=n')[0].newText,ranges.replaceAll('\r\n','\n'));
   assert.deepEqual(format(ranges),[]);
   assert.equal(format('main={x:1}.x; [1,2].[0]')[0].newText,'main = {x: 1}.x; [1, 2].[0]\n');
+  assert.equal(format('bump:&int->\nbump r=r.*!+1\nmain=mut x<-0; bump &x')[0].newText,
+    'bump: &int ->\nbump r = r.* ! + 1\nmain = mut x <- 0; bump &x\n');
 });
 
 test('line-end hints show solved stacks in evaluation order and omit empty results',()=>{
@@ -146,6 +148,11 @@ test('hover shows polymorphic definitions and separately instantiated occurrence
   assert.match(service.request('textDocument/hover',{textDocument:{uri},position:{line:0,character:1}}).contents.value,/mul 'a/);
   service.update(uri,source.replace('integer : -> int','integer : -> float'),2);
   assert.match(hover(2).split('この項の型')[1],/float/);
+  const borrowed="bump : &int int ->\nbump r n = r.* ! + n\nmain = bump 4 5";
+  assert.deepEqual(service.update(uri,borrowed,3).diagnostics,[]);
+  const call=service.request('textDocument/hover',{textDocument:{uri},position:{line:2,character:8}}).contents.value;
+  assert.match(call.split('この項の型')[0],/&int int ->/);
+  assert.match(call.split('この項の型')[1],/int int -> .*int/);
 });
 test('hover shows local function declarations and instantiations in their lexical scope',()=>{
   const service=new LanguageService();

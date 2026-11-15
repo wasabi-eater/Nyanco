@@ -19,10 +19,10 @@ instance eq 'a => in (bag 'a) where
     in key (Bag xs) = in key xs
 instance push (bag 'a) where
     item : 'a
-    push (Bag xs) item = Bag (push xs item)
+    push r item = r.* -> Bag xs; r.* <<- Bag (push xs item)
 instance pop (bag 'a) where
     item : 'a
-    pop (Bag xs) = pop xs; Bag
+    pop r = r.* -> Bag xs; pop xs -> rest item; r.* <<- Bag rest; item
 instance peek (bag 'a) where
     item : 'a
     peek (Bag xs) = peek xs
@@ -45,23 +45,23 @@ main =
     print (in 2 (heap [1, 2])); print (length (heap [1, 2]))
     print (in 2 (3 .. 1)); print (in 1 (3 .. 1)); print (in 1 (3 ..= 1))
     print (isEmpty (1 .. 1)); print (isEmpty (1 ..= 1))
-    push (Bag [1]) 2; dup; peek; print; pop; drop; print
+    push (Bag [1]) 2; dup; peek; print; pop; swap; drop; print
     mut xs <- [0, 1]
     xs -> saved
     xs ! push 2
-    xs ! pop; print
+    print (pop &xs)
     print xs; print saved
     []; pop; print; print
     print (peek [])
-    deque [1]; push 2; dup; peek; print; pop; vector; print; print
-    heap [1]; push 2; dup; peek; print; pop; vector; print; print
+    deque [1]; push 2; dup; peek; print; pop; swap; vector; print; print
+    heap [1]; push 2; dup; peek; print; pop; swap; vector; print; print
     [1, 2]; std.vector.peek; print
 `;
 const withSet=`    print (length (set [0, 0, 1])); print (in 1 (set [0, 1])); print (isEmpty (set []))
     set [1]; push 2; push 2; sort; print
 `;
 const expected=['2','True','True','False','True','(Ok True)','True','7','True','True','1','True','False','True','2','True','2','True','False','True','True','False',
- '(Some 2)','(Some 2)','(Some 2)','[0, 1]','[0, 1]','[]','None','None','(Some 1)','[2]','(Some 1)','(Some 2)','[1]','(Some 2)','(Some 2)'];
+ '(Some 2)','(Some 2)','(Some 2)','[0, 1]','[0, 1]','None','[]','None','(Some 1)','[2]','(Some 1)','(Some 2)','[1]','(Some 2)','(Some 2)'];
 const program=text=>compile(text,'<collection-classes>',new Map(),{tokens:standardTokens(text)});
 function evaluate(p){
  const output=[];new VM({...p,output:line=>output.push(line)}).evaluate('main');return output;
@@ -79,11 +79,12 @@ test('collection methods infer constraints and dispatch on standard and user typ
 test('collection methods run in an empty REPL session',()=>{
  const vm=new VM();
  assert.deepEqual(vm.evaluate('deque [1]; push 2; vector'),[[1,2]]);
- const [peeked,popped,remaining]=vm.evaluate('[1,2]; dup; peek; swap; pop');
+ const [peeked,remaining,popped]=vm.evaluate('[1,2]; dup; peek; swap; pop');
  assert.equal(peeked.constructor,'Some');
  assert.deepEqual(peeked.fields,[2]);
  assert.deepEqual(popped,peeked);
  assert.deepEqual([...remaining],[1]);
+ assert.deepEqual(vm.evaluate('mut xs <- [1, 2]; 0; loop {pop &xs; ?? cancel; +}; xs'),[3,[]]);
 });
 
 const compiler=process.platform==='win32'?'cl':'c++';

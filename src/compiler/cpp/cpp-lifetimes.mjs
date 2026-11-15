@@ -34,8 +34,9 @@ export function cppLifetimes(nodes, trace, {parameters = [], local = true} = {})
         if (!info) break;
         for (const name of [n.target,n.handlerLabel].filter(Boolean)) read(lookup(name,scope,info));
         if (n.kind === 'application') { walk(info.application,scope); continue; }
+        if (info.borrowCall) { walk(info.borrowCall,new Map(scope)); continue; }
         if (n.kind === 'scope') { walk(n.body,new Map(scope)); continue; }
-        if (n.kind === 'word') { read(lookup(n.value,scope,info),n); continue; }
+        if (n.kind === 'word') { if(!n.intrinsicReference)read(lookup(n.value,scope,info),n);continue; }
         if (n.kind === 'bind' || n.kind === 'capture') {
           const names = n.kind==='bind' ? n.names : n.slots.flatMap(slot=>slot.capturedName?[slot.capturedName]:[]);
           for (const name of names) {
@@ -45,7 +46,7 @@ export function cppLifetimes(nodes, trace, {parameters = [], local = true} = {})
           continue;
         }
         if (n.kind === 'update') {
-          walk(n.body,new Map(scope));
+          walk(info.updateBody||n.body,new Map(scope));
           const effects = typeIR.effectDescription(info.updateEffects);
           const mayAbandon = typeIR.isBottom(info.output) || effects.entries.length || effects.tails.length;
           const closedEffects = !effects.tails.length && effects.entries.length>0;

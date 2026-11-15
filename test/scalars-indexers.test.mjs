@@ -19,7 +19,7 @@ instance indexGet (box 'a) where
 instance indexSet (box 'a) where
   key : int
   item : 'a
-  setAt (Box xs) i x = Box (setAt xs i x)
+  setAt r i x = r.* -> Box xs; r.* <<- Box (setAt xs i x)
 `;
 const body=`main =
  print (7 / 2); print ((0 - 7) / 2); print (7.0 / 2.0);
@@ -49,12 +49,22 @@ test('numeric inference separates scalar types and contextual integer literals',
 test('UTF-8 indexing, character vectors, classes and persistent updates agree with native',()=>{
  const {output}=run(defs+body);assert.deepEqual(output,['3','-3','3.5','255','1.5','3','1.5','42',"['日', '本', '😀']",'True',"['😀']",'(Some 129)','10','227','129','130','None','adc','2','(Box [1, 12])','(Box [9, 2])','0','invalid UTF-8']);assert.equal(native(defs+body),output.join('\n')+'\n');
 });
-test('index updates dispatch to instances and skip the callback on missing indices',()=>{
+test('index syntax uses update instances when the callback does not access the receiver',()=>{
  const concrete=defs.replace("data box 'a = Box ['a]",'data box = Box [int]')
    .replaceAll("(box 'a)",'box').replaceAll("item : 'a",'item : int');
- const source=concrete.replace('  setAt (Box xs) i x = Box (setAt xs i x)',`  setAt (Box xs) i x = Box (setAt xs i x)
-  updateAt (Box xs) i f = Box (updateAt xs i {call f; + 100})`)+`main =
+ const source=concrete.replace('  setAt r i x = r.* -> Box xs; r.* <<- Box (setAt xs i x)',`  setAt r i x = r.* -> Box xs; r.* <<- Box (setAt xs i x)
+  updateAt r i f = r.* -> Box xs; r.* <<- Box (updateAt xs i {call f; + 100})
+  tryUpdateAt r i f = r.* -> Box xs; r.* <<- Box (tryUpdateAt xs i {call f; + 200})`)+`effect ping : ->
+main =
   print (updateAt (Box [1,2]) -1 {+ 3})
+  mut indexed <- Box [1,2]
+  indexed.[-1] ! + 3; print indexed
+  indexed.?[0] ! + 3; print indexed
+  indexed.[-1] ! _ + indexed.[0]; print indexed
+  getLast = indexed.[-1];;
+  indexed.?[0] ! + getLast; print indexed
+  indexed.[-1] ! mask ping {+ indexed.[0]}; print indexed
+  indexed.?[-9] ! exn "unreachable"; print indexed
   print (tryUpdateAt (Box [1,2]) -1 {+ 3})
   print (tryUpdateAt [1,2] -3 {exn "unreachable"})
   print (catch {tryUpdateAt [1,2] -1 {exn "callback"}})
@@ -63,7 +73,7 @@ test('index updates dispatch to instances and skip the callback on missing indic
   print ([-1: "key"].[-1])
 `;
  const {output}=run(source);
- assert.deepEqual(output,['(Box [1, 105])','(Box [1, 5])','[1, 2]','(Err "callback")','(Some 2)','None','key']);
+ assert.deepEqual(output,['(Box [1, 105])','(Box [1, 105])','(Box [204, 105])','(Box [204, 309])','(Box [513, 309])','(Box [513, 822])','(Box [513, 822])','(Box [1, 205])','[1, 2]','(Err "callback")','(Some 2)','None','key']);
  assert.equal(native(source),output.join('\n')+'\n');
  assert.throws(()=>compile('main = 0; updateAt [1] 0 {swap}'),/unify|underflow/i);
 });

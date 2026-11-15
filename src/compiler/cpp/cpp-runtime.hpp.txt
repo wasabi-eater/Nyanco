@@ -540,6 +540,42 @@ template<typename T> T takeLocal(const Ptr<NativeCell<T>>& cell){
     if(cell.use_count()!=1||cell->borrowed)return cell->value;
     T result=std::move(cell->value);cell->value=T{};return result;
 }
+// @runtime borrowedCellStorage
+template <typename T>
+T& borrowedCellStorage(const Ptr<Cell>& cell) {
+    if (auto* typed = dynamic_cast<NativeCell<T>*>(cell.get())) return typed->value;
+    return std::any_cast<T&>(static_cast<NativeCell<Value>&>(*cell).value);
+}
+// @runtime updateBorrowedTrie
+template <typename T, typename Update>
+void updateBorrowedTrie(const Ptr<Cell>& cell, bool reuse, const Update& update) {
+    auto& storage=borrowedCellStorage<Ptr<T>>(cell);
+    if (reuse && storage.use_count()==1) {
+        update(*storage);
+        return;
+    }
+    auto copy=storage->clone();
+    update(*copy);
+    storage=std::move(copy);
+}
+// @runtime BorrowedCollection borrowCollection
+template <typename T> struct BorrowedCollection { const Ptr<T>& storage; };
+template <typename T>
+BorrowedCollection<T> borrowCollection(const Ptr<Cell>& cell) {
+    return {borrowedCellStorage<Ptr<T>>(cell)};
+}
+// @runtime writableCollection
+template <typename T, typename Source>
+Ptr<T> writableCollection(Source& source, bool reuse) {
+    auto old=takeAs<Ptr<T>>(source);
+    return reuse && old.use_count()==1 ? std::move(old) : std::make_shared<T>(*old);
+}
+// @if-runtime BorrowedCollection
+template <typename T>
+Ptr<T> writableCollection(BorrowedCollection<T>& source, bool reuse) {
+    return reuse && source.storage.use_count()==1 ? source.storage : std::make_shared<T>(*source.storage);
+}
+// @end-runtime
 // @runtime Visit
 using Visit = std::function<void(Value)>;
 // @runtime Machine
@@ -617,14 +653,9 @@ struct BorrowScope {
     }
     explicit BorrowScope(const Ptr<Borrow>& borrow) { reborrow(borrow); }
     explicit BorrowScope(const Ptr<Cell>& cell) {
-        const auto value=cell->read();
-        if (is<Ptr<Borrow>>(value)) {
-            reborrow(as<Ptr<Borrow>>(value));
-        } else {
-            if (cell->borrowed) throw std::runtime_error("Value is already borrowed");
-            ref = std::make_shared<Borrow>(Borrow{cell});
-            cell->borrowed = true;
-        }
+        if (cell->borrowed) throw std::runtime_error("Value is already borrowed");
+        ref = std::make_shared<Borrow>(Borrow{cell});
+        cell->borrowed = true;
     }
     ~BorrowScope() {
         ref->active = false;
@@ -727,8 +758,7 @@ inline auto queueOp(Source source,const Value& value){
     if constexpr (Operation==6) return static_cast<Int>(as<Ptr<Queue>>(source)->size);
     else if constexpr (Operation==7) return as<Ptr<Queue>>(source)->size==0;
     else {
-        auto old=takeAs<Ptr<Queue>>(source);
-        auto result=old.use_count()==1?std::move(old):std::make_shared<Queue>(*old);
+        auto result=writableCollection<Queue>(source,true);
         if constexpr (Operation<2) {
             auto& side=Operation==0?result->back:result->front;
             side=std::make_shared<QueueNode>(value,side);
@@ -1442,17 +1472,57 @@ Values labelBlock(Machine& parent, Body body) {
     return body(child, label);
 }
 
-// @runtime readBorrow
-inline Value readBorrow(const Value& value, const std::string& at) {
+// @runtime borrowOwner
+template <typename Reference>
+const Ptr<Cell>& borrowOwner(const Reference& value, const std::string& at) {
     const auto& ref = as<Ptr<Borrow>>(value);
-    if (!ref->active || ref->suspended) fail(at, "Invalid mutable reference");
-    return ref->owner->read();
+    if (!ref || !ref->active || ref->suspended) fail(at, "Invalid mutable reference");
+    return ref->owner;
+}
+// @runtime readBorrow
+template <typename Reference>
+Value readBorrow(const Reference& value, const std::string& at) {
+    return borrowOwner(value,at)->read();
 }
 // @runtime writeBorrow
-inline void writeBorrow(const Value& value, Value replacement, const std::string& at) {
-    const auto& ref = as<Ptr<Borrow>>(value);
-    if (!ref->active || ref->suspended) fail(at, "Invalid mutable reference");
-    ref->owner->write(std::move(replacement));
+template <typename Reference>
+void writeBorrow(const Reference& value, Value replacement, const std::string& at) {
+    borrowOwner(value,at)->write(std::move(replacement));
+}
+// @runtime uniquelyOwnedVector
+template <typename T>
+VectorStorage<T>* uniquelyOwnedVector(const Ptr<VectorBase>& source, bool reuse) {
+    if (!reuse || source.use_count() != 1) return nullptr;
+    auto* storage = dynamic_cast<VectorStorage<T>*>(source.get());
+    return storage && !storage->owner ? storage : nullptr;
+}
+// @runtime borrowVectorPush
+template <typename T>
+void borrowVectorPush(const Ptr<Cell>& cell, T item, bool reuse) {
+    auto& source = borrowedCellStorage<Ptr<VectorBase>>(cell);
+    if (auto* storage = uniquelyOwnedVector<T>(source,reuse)) {
+        storage->values.push_back(std::move(item));
+        storage->invalidate();
+        return;
+    }
+    auto storage = vectorWritable<T>(source,false);
+    storage->values.push_back(std::move(item));
+    source = std::move(storage);
+}
+// @runtime borrowVectorPop
+template <typename T>
+Adt borrowVectorPop(const Ptr<Cell>& cell, bool reuse) {
+    auto& source = borrowedCellStorage<Ptr<VectorBase>>(cell);
+    if (!source->size()) return typedOption(std::optional<T>{});
+    if (auto* storage = uniquelyOwnedVector<T>(source,reuse)) {
+        auto result = typedOption(std::optional<T>{storage->values.back()});
+        storage->values.pop_back();
+        storage->invalidate();
+        return result;
+    }
+    auto [result, remainder] = vectorPop<T>(source,false);
+    source = std::move(remainder);
+    return result;
 }
 // @runtime vectorOffset
 inline Int vectorOffset(Int index, std::size_t size) {
@@ -1462,6 +1532,21 @@ inline Int vectorOffset(Int index, std::size_t size) {
 inline Int vectorPosition(Int index, std::size_t size) {
     const auto pos = vectorOffset(index,size);
     return pos < 0 || static_cast<UInt>(pos) >= size ? -1 : pos;
+}
+// @runtime borrowVectorSet
+template <typename T>
+void borrowVectorSet(Machine& m, const Ptr<Cell>& cell, Int index, T item, bool reuse, const std::string& at) {
+    auto& source = borrowedCellStorage<Ptr<VectorBase>>(cell);
+    const auto pos = vectorPosition(index,source->size());
+    if (pos < 0) m.exception("Index out of bounds: " + showScalar(index),at);
+    if (auto* storage = uniquelyOwnedVector<T>(source,reuse)) {
+        storage->values[pos] = std::move(item);
+        storage->invalidate();
+        return;
+    }
+    auto storage = vectorWritable<T>(source,false);
+    storage->values[pos] = std::move(item);
+    source = std::move(storage);
 }
 // @runtime stringFind
 inline std::optional<Byte> stringFind(const std::string& text, Int index) {
@@ -1473,12 +1558,21 @@ inline Byte stringAt(Machine& m, const std::string& text, Int index, const std::
     if (auto item=stringFind(text,index)) return *item;
     m.exception("Index out of bounds: " + showScalar(index),at);
 }
+// @runtime setStringByte
+inline void setStringByte(Machine& m,std::string& text,Int index,Byte replacement,const std::string& at) {
+    if (static_cast<UInt>(index) >= text.size()) m.exception("Index out of bounds: " + showScalar(index),at);
+    auto& byte=text[static_cast<std::size_t>(index)];
+    const auto old=byte;
+    byte=static_cast<char>(replacement);
+    for (std::size_t i=0; i<text.size();) {
+        if (decode(text,i)) continue;
+        byte=old;
+        m.exception("String update produces invalid UTF-8",at);
+    }
+}
 // @runtime stringSetAt
 inline std::string stringSetAt(Machine& m,std::string text,Int index,Byte replacement,const std::string& at) {
-    if (static_cast<UInt>(index) >= text.size()) m.exception("Index out of bounds: " + showScalar(index),at);
-    text[static_cast<std::size_t>(index)] = static_cast<char>(replacement);
-    for (std::size_t i=0; i<text.size();)
-        if (!decode(text,i)) m.exception("String update produces invalid UTF-8",at);
+    setStringByte(m,text,index,replacement,at);
     return text;
 }
 // @runtime findIndex
@@ -1517,6 +1611,28 @@ inline Ptr<DictBase> dictSetAt(Ptr<DictBase> dict,const Value& key,const Value& 
     if (!reuse || dict.use_count() != 1) dict = dict->clone();
     dict->set(key,replacement);
     return dict;
+}
+// @runtime updateBorrowedDictAt
+template <typename Reference, typename Replace>
+void updateBorrowedDictAt(Machine& m,const Reference& reference,const Value& key,const Replace& replace,
+                          bool optional,bool reuse,const std::string& at) {
+    auto source=borrowedCellStorage<Ptr<DictBase>>(borrowOwner(reference,at));
+    auto old=source->get(key);
+    if (!old) {
+        if (optional) return;
+        m.exception("Dictionary key not found: "+show(key),at);
+    }
+    auto replacement=replace(m,std::move(*old));
+    const auto& cell=borrowOwner(reference,at);
+    auto& storage=borrowedCellStorage<Ptr<DictBase>>(cell);
+    if (storage != source) {
+        storage=dictSetAt(std::move(source),key,replacement,reuse);
+        return;
+    }
+    // The callback has completed. Release the temporary snapshot before
+    // testing for other owners of the trie.
+    source.reset();
+    updateBorrowedTrie<DictBase>(cell,reuse,[&](DictBase& trie){trie.set(key,replacement);});
 }
 // @runtime atIndex
 inline Value atIndex(Machine& m, const Value& value, const Value& index, const std::string& at) {
@@ -1652,43 +1768,77 @@ Value updatePath(Machine& m, Value value, const std::vector<UpdatePart>& path, s
     return part.set ? part.set(m,value,part.index,changed) : setIndex(m,std::move(value),part.index,changed,at,reuse);
 }
 
+// @runtime vectorChild
+inline const Ptr<VectorBase>& vectorChild(const VectorBase& source,std::size_t pos) {
+    if (const auto* typed = dynamic_cast<const VectorStorage<Ptr<VectorBase>>*>(&source))
+        return typed->scalars()[pos];
+    return as<Ptr<VectorBase>>(source.items()[pos]);
+}
+// @runtime writeVectorChild
+template <typename Update>
+Ptr<VectorBase> writeVectorChild(Ptr<VectorBase> source,std::size_t pos,bool reuse,const Update& update) {
+    // Literals can store boxed rows while vmap stores typed row pointers.
+    // Keep either layout and transfer the slot so it does not share its row.
+    if (dynamic_cast<const VectorStorage<Ptr<VectorBase>>*>(source.get())) {
+        auto result = vectorWritable<Ptr<VectorBase>>(std::move(source),reuse);
+        auto& slot = result->values[pos];
+        slot = update(std::move(slot));
+        return result;
+    }
+    auto result = vectorWritable<Value>(std::move(source),reuse);
+    auto& slot = result->values[pos];
+    Ptr<VectorBase> child = update(takeAs<Ptr<VectorBase>>(slot));
+    slot = std::move(child);
+    return result;
+}
+
 // @runtime VectorIndex updateVectorAt
 struct VectorIndex { Int index; bool optional; std::string_view at{}; };
 template <typename T>
-Value writeVectorUpdate(Value source, std::span<const VectorIndex> indices, const Value& replacement, bool reuse) {
-    const auto pos = static_cast<std::size_t>(vectorOffset(indices.front().index,as<Ptr<VectorBase>>(source)->size()));
-    if (indices.size() == 1) {
+Ptr<VectorBase> writeVectorUpdate(Ptr<VectorBase> source, std::span<const VectorIndex> indices,
+                                  const Value& replacement, bool reuse) {
+    const auto pos = static_cast<std::size_t>(vectorOffset(indices.front().index,source->size()));
+    if (indices.size() > 1)
+        return writeVectorChild(std::move(source),pos,reuse,[&](Ptr<VectorBase> row) {
+            return writeVectorUpdate<T>(std::move(row),indices.subspan(1),replacement,reuse);
+        });
+    if (dynamic_cast<const VectorStorage<T>*>(source.get())) {
         auto result = vectorWritable<T>(std::move(source), reuse);
-        if constexpr (std::is_same_v<T,Value>) result->values[pos] = replacement;
-        else result->values[pos] = as<T>(replacement);
-        return Ptr<VectorBase>(std::move(result));
+        result->values[pos] = as<T>(replacement);
+        return result;
     }
     auto result = vectorWritable<Value>(std::move(source), reuse);
-    auto& slot = result->values[pos];
-    slot = writeVectorUpdate<T>(std::move(slot), indices.subspan(1), replacement, reuse);
-    return Ptr<VectorBase>(std::move(result));
+    result->values[pos] = replacement;
+    return result;
 }
 template <typename T, typename Replace>
 Value updateVectorAt(Machine& m, Value source, std::initializer_list<VectorIndex> indices,
-                     const Replace& replace, bool reuse, const Ptr<Cell>& cell, const std::string& at) {
+                     const Replace& replace, bool updating, bool reuse, const Ptr<Cell>& cell, const std::string& at) {
     const auto* container = as<Ptr<VectorBase>>(source).get();
     Value old;
+    bool invalidLeaf = false;
     for (const auto& part : indices) {
-        const auto index = vectorOffset(part.index,container->size());
-        if (index < 0 || static_cast<UInt>(index) >= container->size()) {
+        const bool leaf = &part == indices.end() - 1;
+        const auto index = vectorPosition(part.index,container->size());
+        if (index < 0) {
             if (part.optional) return source;
+            // An ordinary assignment evaluates the replacement before setAt
+            // checks the final index. Intermediate indices are read first.
+            if (leaf && !updating) {
+                invalidLeaf = true;
+                break;
+            }
             m.exception("Index out of bounds: " + show(Value{part.index}), part.at.empty()?at:std::string(part.at));
         }
         const auto pos = static_cast<std::size_t>(index);
-        if (&part != indices.end() - 1) {
-            container = as<Ptr<VectorBase>>(container->items()[pos]).get();
-        } else if (const auto* typed = dynamic_cast<const VectorStorage<T>*>(container)) {
-            old = typed->scalars()[pos];
-        } else {
-            old = container->items()[pos];
+        if (!leaf) container = vectorChild(*container,pos).get();
+        else if (updating) {
+            if (const auto* typed = dynamic_cast<const VectorStorage<T>*>(container)) old = typed->scalars()[pos];
+            else old = container->items()[pos];
         }
     }
     auto replacement = replace(std::move(old));
+    if (invalidLeaf) m.exception("Index out of bounds: " + show(Value{(indices.end() - 1)->index}),at);
     if (reuse && cell) {
         bool same;
         {
@@ -1703,7 +1853,7 @@ Value updateVectorAt(Machine& m, Value source, std::initializer_list<VectorIndex
             source = cell->take();
         }
     }
-    return writeVectorUpdate<T>(std::move(source), {indices.begin(), indices.size()}, replacement, reuse);
+    return writeVectorUpdate<T>(takeAs<Ptr<VectorBase>>(source), {indices.begin(), indices.size()}, replacement, reuse);
 }
 
 // @runtime bits
@@ -1949,10 +2099,11 @@ template <int Operation> void cellSetOp(const Ptr<Cell>& cell,const Value& key){
 template <int Operation> void cellQueuePush(const Ptr<Cell>& cell,const Value& key){cell->write(queueOp<Operation>(cell->take(),key));}
 // @runtime cellRowPush
 template<typename T> Ptr<VectorBase> rowPush(Ptr<VectorBase> source,Int index,T item){
-    auto outer=vectorWritable<Value>(std::move(source),true);
-    auto& slot=outer->values[static_cast<std::size_t>(index)];
-    auto inner=vectorWritable<T>(std::move(std::any_cast<Ptr<VectorBase>&>(slot)),true);
-    inner->values.push_back(item);slot=Ptr<VectorBase>(std::move(inner));return outer;
+    return writeVectorChild(std::move(source),static_cast<std::size_t>(index),true,[&](Ptr<VectorBase> row) {
+        auto inner=vectorWritable<T>(std::move(row),true);
+        inner->values.push_back(item);
+        return inner;
+    });
 }
 template<typename T> void cellRowPush(Machine& m,const Ptr<NativeCell<Ptr<VectorBase>>>& cell,Int index,T item,const std::string& at){
     const auto pos=vectorPosition(index,cell->value->size());
@@ -2557,8 +2708,7 @@ inline auto collectionOp(Source source, const Value& item, const Less& less, boo
         return typedOption(std::move(found));
     }
     else {
-        auto old=takeAs<Ptr<Collection>>(source);
-        auto result=reuse && old.use_count()==1 ? std::move(old) : std::make_shared<Collection>(*old);
+        auto result=writableCollection<Collection>(source,reuse);
         auto& xs=result->values;
         if constexpr (Op == CollectionOp::hpush) {
             xs.push_back(item);

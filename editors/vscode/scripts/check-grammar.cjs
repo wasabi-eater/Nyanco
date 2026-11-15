@@ -45,7 +45,8 @@ async function main() {
   check('dict int string', 'dict', 'storage.type.nyanco');
   check('continuation {int -> int}', 'continuation', 'storage.type.nyanco');
   check("mutref 'r int", 'mutref', 'storage.type.nyanco');
-  check('borrow mut x as r {readRef r}', 'borrow', 'keyword.control.nyanco');
+  check('bump &x', '&', 'keyword.operator.nyanco');
+  check('r.* ! + 1', '.*', 'keyword.operator.nyanco');
   check("data foo 'a = Foo 'a deriving eq, hash", 'deriving', 'keyword.declaration.nyanco');
   for(const keyword of ['pub','open','import','as'])check(keyword+' foo',keyword,'keyword.declaration.nyanco');
   check('r.x <<- 1', '.x', 'variable.other.property.nyanco');

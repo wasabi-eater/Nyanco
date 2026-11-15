@@ -53,11 +53,12 @@ export function createTypedIR(definitions,{ownership=true,inference:provided=nul
   const names=(patterns,out=new Set())=>{for(const p of patterns||[]){if(p.kind==='word'&&p.value!=='_')out.add(p.value);if(p.fields)names(p.fields,out);}return out;};
   const walk=(nodes,locals)=>{for(const n of nodes){
    if(n.kind==='application'){walk(trace.get(n)?.application||[...n.body.slice(1),n.body[0]],locals);continue;}
-   if(n.kind==='word'&&inherited.has(n.value)&&!locals.has(n.value))used.add(n.value);
+   if(trace.get(n)?.borrowCall){walk(trace.get(n).borrowCall,new Set(locals));continue;}
+   if(n.kind==='word'&&!n.intrinsicReference&&inherited.has(n.value)&&!locals.has(n.value))used.add(n.value);
    if(n.kind==='update')for(const name of n.names||[n.name])if(inherited.has(name)&&!locals.has(name))used.add(name);
    if(n.kind==='borrow'&&inherited.has(n.owner)&&!locals.has(n.owner))used.add(n.owner);
    if(n.kind==='case')for(const branch of n.branches){const nested=new Set([...locals,...names(branch.patterns)]);if(branch.guard)walk(branch.guard,new Set(nested));walk(branch.body,nested);}
-   if(n.body){const nested=new Set(locals);if(n.kind==='borrow')nested.add(n.reference);if(n.kind==='local-function')nested.add(n.name);walk(n.body,nested);}
+   if(n.body){const nested=new Set(locals);if(n.kind==='borrow')nested.add(n.reference);if(n.kind==='local-function')nested.add(n.name);walk(trace.get(n)?.updateBody||n.body,nested);}
    if(n.guard)walk(n.guard,new Set(locals));
    for(const field of n.fields||[])if(field.body)walk(field.body,new Set(locals));
    for(const operand of n.operands||[])walk(operand,new Set(locals));
@@ -77,7 +78,8 @@ export function createTypedIR(definitions,{ownership=true,inference:provided=nul
     if(!stack)stack=before.values.map(value);
     if(!result.inputs.length&&!instructions.length){result.inputs=[...stack];result.inputRow=type(before.tail);}
     if(source.kind==='application'){add(info.application,scope);continue;}
-    if(source.kind==='scope'){add(source.body,new Map(scope));continue;}
+    if(info.borrowCall){add(info.borrowCall,new Map(scope));continue;}
+    if(source.kind==='scope'&&!source.single){add(source.body,new Map(scope));continue;}
     const prior=[...stack];
     // Find the physically shared row suffix. Equal element types alone do not
     // imply equal values (a function int -> int can change its argument).
@@ -90,8 +92,8 @@ export function createTypedIR(definitions,{ownership=true,inference:provided=nul
     let args=prior.slice(preserved),out=after.values.slice(preserved).map(value);
     let op=source.kind==='word'?'call':source.kind;
     const name=source.value;
-    if(source.kind==='word'&&scope.has(name)){op='read';args=[scope.get(name)];out=args;}
-    else if(source.kind==='word'&&info.env?.has(name)&&!info.env.get(name).callable){op='load';args=[];}
+    if(source.kind==='word'&&!source.intrinsicReference&&scope.has(name)){op='read';args=[scope.get(name)];out=args;}
+    else if(source.kind==='word'&&!source.intrinsicReference&&info.env?.has(name)&&!info.env.get(name).callable){op='load';args=[];}
     else if(source.kind==='word'&&['dup','drop','swap','over','rot','nop'].includes(name)){
      op='shuffle';const count={dup:1,drop:1,swap:2,over:2,rot:3,nop:0}[name];args=count?prior.slice(-count):[];
      out=name==='dup'?[args[0],args[0]]:name==='drop'?[]:name==='swap'?[args[1],args[0]]:name==='over'?[...args,args[0]]:name==='rot'?[args[1],args[2],args[0]]:[];
@@ -113,7 +115,7 @@ export function createTypedIR(definitions,{ownership=true,inference:provided=nul
     // Child control regions get independent unknown inputs. No ownership fact
     // crosses a branch, a closure or an effect boundary without a proof.
     const child=(body,role,index=0,hidden=new Set())=>{if(Array.isArray(body)&&body.some(n=>trace.has(n))){const inherited=new Map([...scope].filter(([name])=>!hidden.has(name)));const r=region(body,trace,null,true,inherited);instruction.regions.push(r);instruction.children.push({role,index,region:r.id});}};
-    if(source.body)child(source.body,'body',0,new Set(source.kind==='borrow'?[source.reference]:source.kind==='local-function'?[source.name]:[]));if(source.guard)child(source.guard,'guard');
+    if(source.body)child(info.updateBody||source.body,'body',0,new Set(source.kind==='borrow'?[source.reference]:source.kind==='local-function'?[source.name]:[]));if(source.guard)child(source.guard,'guard');
     (source.fields||[]).forEach((f,i)=>child(f.body,'field',i));
     (source.branches||[]).forEach((b,i)=>{const hidden=new Set();const collect=ps=>{for(const p of ps||[]){if(p.kind==='word')hidden.add(p.value);if(p.fields)collect(p.fields);}};collect(b.patterns);child(b.guard,'branch-guard',i,hidden);child(b.body,'branch-body',i,hidden);});
     if(source.operands)source.operands.forEach((b,i)=>child(b,'operand',i));if(source.left)child(source.left,'left');if(source.right)child(source.right,'right');

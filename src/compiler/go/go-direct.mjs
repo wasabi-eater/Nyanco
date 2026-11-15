@@ -11,7 +11,7 @@ import {ioEffects} from '../../runtime/builtin-effects.mjs';
 import {instanceKey} from '../../types/type-names.mjs';
 import {readFileSync} from 'node:fs';
 import {parseExpression} from '../../frontend/language.mjs';
-import {checkExpression,formatType,missingOperands,StaticTypeError} from '../../types/types.mjs';
+import {checkExpression,formatType,missingOperands,ownedBorrowMethod,StaticTypeError} from '../../types/types.mjs';
 
 import {T,tuple,neverValues,StoppedEmission,items,effectParts,copyEnv,freshTypes} from '../native-types.mjs';
 
@@ -171,7 +171,15 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
         values=items(info.output).map((_,i)=>ctx.value(`${returned}[${i}]`));
       }
       else if(n.kind==='application')values=emit(info.application,values,env,holes,trace,ctx);
-      else if(n.kind==='scope')values=child(n.body,values);
+      else if(info.borrowCall){
+        const local=`loanEnv${next++}`;
+        ctx.lines.push(`${local}:=${env}.clone();_=${local}`);
+        values=emit(info.borrowCall,values,local,holes,trace,ctx);
+      }
+      else if(n.kind==='scope'){
+        if(n.single)values.push(child(n.body)[0]);
+        else values=child(n.body,values);
+      }
       else if(n.kind==='record') {
         const missing=missingOperands([n]).filter(h=>!holes.has(h)),bindings=new Map(holes),vs=missing.length?values.splice(-missing.length):[];
         bindings.references=holes.references;missing.forEach((h,i)=>bindings.set(h,vs[i]));
@@ -261,7 +269,7 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
         values=outputs;
       } else if(n.kind==='update') {
         const names=n.names||[n.name];
-        const result=child(n.body,n.updating?values:n.fromStack?values.splice(-names.length):[]);
+        const result=child(info.updateBody||n.body,n.updating?values:n.fromStack?values.splice(-names.length):[]);
         const replacements=result.splice(-names.length);
         if(n.updating)values=result;
         names.forEach((name,i)=>ctx.lines.push(`${env}.update(${str(name)},${replacements[i]},${at})`));
@@ -293,11 +301,36 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
         }
         const a=child(n.left,[],bindings)[0],b=child(n.right,[],bindings)[0];
         values.push(binaryCall(n,a,b,info.operatorEffects[0],ctx));
-      } else if(info.env.has(n.value)) {
+      } else if(!n.intrinsicReference&&info.env.has(n.value)) {
         const value=ctx.value(`${env}.read(${str(n.value)})`);
         if(info.env.get(n.value).callable)invoke(ctx,value,values,info.effect,at);
         else values.push(value);
         if(n.ephemeral)ctx.lines.push(`delete(${env}.values,${str(n.value)});delete(${env}.locals,${str(n.value)})`);
+      }
+      else if(definitions.methods?.get(n.value)?.borrowedReceiver){
+        const method=definitions.methods.get(n.value),effect=info.effect;
+        const args=values.splice(-method.inputCount),type=T.prune(effect.dispatchType);
+        const target=lookupInstance(definitions.classes.get(method.className),[type])?.implementations.get(n.value);
+        if(target){
+          if(effect.borrowedOriginal)values.push(...callOwnedMethod(target,args,effect,ctx,at));
+          else {
+            const spec=named(target,effect);
+            values.push(...ctx.call(`m.${spec.fn}`,args,spec.output.length));
+          }
+        }else{
+          const ref=effect.borrowedOriginal?null:args[0];
+          const owned=ref?ownedBorrowMethod(effect,method):effect;
+          if(ref)args[0]=ctx.value(`readBorrow(${ref},${at})`);
+          if(method.indexUpdate){
+            const spec=named('__tc_'+n.value,owned);
+            args.splice(0,args.length,...ctx.call(`m.${spec.fn}`,args,spec.output.length));
+          }else {
+            builtin(n,{...info,effect:owned,input:owned.input,output:owned.output},args,ctx,env,at);
+            if(n.value==='pop')args.reverse();
+          }
+          if(ref)ctx.lines.push(`writeBorrow(${ref},${args.shift()},${at})`);
+          values.push(...args);
+        }
       }
       else if(definitions.methods?.get(n.value)?.indexUpdate) {
         const type=T.prune(info.effect.dispatchType);
@@ -371,9 +404,24 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
   }
   function indexCall(name,args,effect,ctx,at,reuse=false){
     const inputs=items(T.prune(effect).input),type=T.prune(effect.dispatchType||inputs.at(name==='at'?-2:-3));
-    const target=definitions.classes.get(name==='at'?'indexGet':'indexSet')?.instances.get(instanceKey(type))?.implementations.get(name);
-    if(target){const spec=named(target,effect);return ctx.call(`m.${spec.fn}`,args,1)[0];}
+    const target=lookupInstance(definitions.classes.get(name==='at'?'indexGet':'indexSet'),[type])?.implementations.get(name);
+    if(target){
+      if(effect.borrowedOriginal)return callOwnedMethod(target,args,effect,ctx,at)[0];
+      const spec=named(target,effect);return ctx.call(`m.${spec.fn}`,args,1)[0];
+    }
     return ctx.value(name==='at'?`m.listIndex(${args},${at})`:`m.indexSetOwned(${args},${at},${reuse})`);
+  }
+  function callOwnedMethod(target,args,effect,ctx,at){
+    const original=effect.borrowedOriginal;
+    const input=items(original.input).slice(-args.length);
+    const output=effect.borrowedResultCount?items(original.output).slice(-effect.borrowedResultCount):[];
+    const spec=named(target,T.quote(tuple(input),tuple(output),original.effects));
+    const cell=`loanCell${next++}`,ref=`loanRef${next++}`;
+    const call=`m.${spec.fn}(${[ref,...args.slice(1)]})`;
+    const bindings=output.length?`item:=${call};`:`${call};`;
+    const values=output.length?`${cell}.value,item`:`${cell}.value`,result=`loanResult${next++}`;
+    ctx.lines.push(`${result}:=func() []any{${cell}:=&Cell{value:${args[0]}};${ref}:=beginBorrow(${cell},${at});defer ${ref}.close();${bindings}return []any{${values}}}()`);
+    return [ctx.value(`${result}[0]`),...output.map((_,i)=>ctx.value(`${result}[${i+1}]`))];
   }
   function sliceCall(name,args,effect,ctx,at){
     const type=T.prune(effect.dispatchType),target=definitions.classes.get('slice').instances.get(instanceKey(type))?.implementations.get(name);

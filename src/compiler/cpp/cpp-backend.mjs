@@ -7,7 +7,7 @@ import {lookupInstance} from '../../types/class-relations.mjs';
 import {collectionQueryType,collectionOperationTarget} from '../../types/operator-classes.mjs';
 import {cppLifetimes} from './cpp-lifetimes.mjs';
 import {parseExpression} from '../../frontend/language.mjs';
-import {checkExpression, formatType, missingOperands, StaticTypeError} from '../../types/types.mjs';
+import {checkExpression, formatType, missingOperands, ownedBorrowMethod, StaticTypeError} from '../../types/types.mjs';
 import {T, tuple, neverValues, StoppedEmission, items, effectParts, copyEnv, freshTypes} from '../native-types.mjs';
 import {transforms, streamTransforms, countTransform, predicateTransform} from '../../runtime/iteration.mjs';
 import {patternNames} from '../../types/type-syntax.mjs';
@@ -186,6 +186,7 @@ export function transpileCpp(program, {
     if (nativeLocals && resolved?.tag==='tuple') return 'Ptr<Tuple>';
     if (nativeLocals && resolved?.tag==='record') return 'Ptr<Record>';
     if (nativeLocals && resolved?.tag==='quote') return 'Ptr<Quote>';
+    if (nativeLocals && resolved?.tag==='adt' && resolved.name==='mutref') return 'Ptr<Borrow>';
     if (nativeLocals && resolved?.tag==='atom' && resolved.name==='range') return 'Range';
     if (nativeLocals && resolved?.tag==='atom' && ['string','char'].includes(resolved.name)) return castType.get(resolved.name);
     return cppType(type);
@@ -788,6 +789,22 @@ ${members.join('\n')}
     const spec = named(name, effect);
     stack.push(...callCompiled(ctx,spec,['m'],take(stack,spec.inputTypes.length)));
   }
+  function callOwnedMethod(ctx,name,effect,args) {
+    const original=effect.borrowedOriginal;
+    const input=items(original.input).slice(-args.length);
+    const output=effect.borrowedResultCount?items(original.output).slice(-effect.borrowedResultCount):[];
+    const spec=named(name,T.quote(tuple(input),tuple(output),original.effects));
+    const type=localType(T.prune(original.dispatchType));
+    const cell=ctx.value(`std::make_shared<NativeCell<${type}>>(${readAs(ctx.move(args[0],args.slice(1)),type)})`,`Ptr<NativeCell<${type}>>`);
+    const result=spec.outputTypes.map(type=>ctx.value(`${type}{}`,type));
+    const loan=id('borrow');
+    ctx.add('{',`BorrowScope ${loan}(${cell});`);
+    const ref=ctx.value(`${loan}.ref`,'Ptr<Borrow>');
+    const returned=callCompiled(ctx,spec,['m'],[ref,...args.slice(1)]);
+    assign(ctx,result,returned);
+    ctx.add('}');
+    return [ctx.value(`std::move(${cell}->value)`,type),...result];
+  }
   function callCompiled(ctx, spec, prefix, inputs) {
     const args = inputs.map((value,i) => readAs(value,spec.inputTypes[i]));
     if (spec.outputTypes.every(type => type === 'Value')) {
@@ -1041,6 +1058,7 @@ ${types.map((type,i)=>`    ${type} capture${i};`).join('\n')}
       return ctx.value(`${args.length === 2 ? 'atIndex' : 'setIndex'}(m, ${inputs.join(', ')}, ${loc(token)}${args.length === 3 ? ', ' + optimizeVectors : ''})`);
     }
     if (!optional) {
+      if(effect.borrowedOriginal)return callOwnedMethod(ctx,target,effect,args)[0];
       callNamed(ctx, target, effect, args);
       return args[0];
     }
@@ -1249,20 +1267,25 @@ return {option(${args[0]})};
       return false;
     });
   }
+  function vectorUpdateItem(container) {
+    const item = vectorScalar(container) || streamRepresentation(container.item);
+    return item === 'bool' ? 'Value' : item;
+  }
   function vectorUpdateStorage(node,info) {
-    if(!node.updating||node.defaulting||!node.path.length)return null;
+    if(!optimizeVectors||node.defaulting||!node.path.length)return null;
     let container;
     for(const [i,part] of node.path.entries()){
       const methods=info.indexPaths?.[i];
       if(part.kind!=='list-index'||!methods)return null;
       container=T.prune(items(methods.get.input).at(-2));
-      if(container.tag!=='list')return null;
+      if(container.tag!=='list'||customMethod({...node,value:'at'},methods.get)||
+        customMethod({...node,value:'setAt'},methods.set))return null;
     }
-    return vectorScalar(container)||'Value';
+    return vectorUpdateItem(container);
   }
   function emitVectorUpdate(ctx,node,source,indices,replace,storage,kept=[]) {
     const cell=ctx.vectorUpdateCell?.node===node?ctx.vectorUpdateCell.cell:'Ptr<Cell>{}';
-    return ctx.value(`updateVectorAt<${storage}>(m, ${ctx.move(source,kept)}, {${indices.join(', ')}}, ${replace}, ${optimizeVectors}, ${cell}, ${loc(node)})`);
+    return ctx.value(`updateVectorAt<${storage}>(m, ${ctx.move(source,kept)}, {${indices.join(', ')}}, ${replace}, ${node.updating ?? true}, ${optimizeVectors}, ${cell}, ${loc(node)})`);
   }
   function vectorUpdateChain(q,container,callback,indices) {
     const known=knownQuotes.get(q);
@@ -1282,7 +1305,7 @@ return {option(${args[0]})};
         if(typedDispatch)T.specializeEffects(analysis.effects,signature.effects,node);
       }
       const info=analysis.trace.get(operation),binding=info?.env.get(index.value);
-      if(!info?.effect||info.env.has(operation.value))break;
+      if(!info?.effect||info.env.has(operation.value)||customMethod(operation,info.effect))break;
       let position;
       if(index.kind==='literal'&&index.numericKind==='integer')position=literal(index,'int');
       else if(index.kind==='word'&&binding&&!binding.mutable&&!binding.callable&&bindings(captured).has(index.value))
@@ -1378,9 +1401,21 @@ return {option(${args[0]})};
           case 'application':
             stack = emit(info.application, stack, env, holes, trace, ctx);
             break;
-          case 'scope':
-            stack = child(n.body, stack);
+          case 'scope': {
+            if(n.single){stack.push(child(n.body)[0]);break;}
+            const previousBorrow=ctx.takeBorrowValue;
+            if(optimizeVectors&&n.dereferenceModification){
+              const update=trace.get(n.body[3]);
+              const effects=T.effectDescription(update.updateEffects);
+              // A pure replacement cannot observe the temporarily empty cell
+              // or escape through a language effect before writing it back.
+              if(!T.isBottom(update.output)&&!effects.entries.length&&!effects.tails.length)
+                ctx.takeBorrowValue=n.body[1];
+            }
+            try {stack=child(n.body,stack);}
+            finally {ctx.takeBorrowValue=previousBorrow;}
             break;
+          }
           case 'list':
           case 'tuple': {
             const elements = child(n.body);
@@ -1505,7 +1540,8 @@ return {option(${args[0]})};
                 const target = customMethod({...n,value:name},effect);
                 if (!target) return '{}';
                 const accessor = context(), state = [...inputs];
-                callNamed(accessor,target,effect,state);
+                if(effect.borrowedOriginal)state.splice(0,state.length,...callOwnedMethod(accessor,target,effect,state));
+                else callNamed(accessor,target,effect,state);
                 return `[](Machine& m,${inputs.map(name=>`const Value& ${name}`).join(',')}) -> Value {
   ${accessor.lines.join('\n')}
   return ${state[0]};
@@ -1542,7 +1578,7 @@ return {option(${args[0]})};
             break;
           }
           case 'quote': {
-            const names = lifetimes.captures.get(n) || [];
+            const names = lifetimes.captures.get(n) || cppLifetimes([n],trace).captures.get(n) || [];
             const captures = captureLayout(env,names);
             const site = registerSite(n,info.env,n.body,T.prune(info.output).item,captures);
             const consumer = lowered.slice(instructionIndex+1).find(i => i.source.kind !== 'quote')?.source;
@@ -1581,8 +1617,9 @@ return {option(${args[0]})};
           }
           case 'update': {
             const names = n.names || [n.name];
-            const flatten=nodes=>nodes.flatMap(node=>node.kind==='scope'?flatten(node.body):node.kind==='application'?flatten(trace.get(node).application):node.kind==='capture'&&!node.slots.length?[]:[node]);
-            const ordered=flatten(n.body),operation=ordered.at(-1);
+            const body=info.updateBody||n.body;
+            const flatten=nodes=>nodes.flatMap(node=>node.kind==='scope'&&!node.single?flatten(node.body):node.kind==='application'?flatten(trace.get(node).application):node.kind==='capture'&&!node.slots.length?[]:[node]);
+            const ordered=flatten(body),operation=ordered.at(-1);
             if(optimizeVectors&&names.length===1&&ordered.length===3&&ordered[0].kind==='word'&&ordered[0].value===names[0]&&
                 ['sinsert','sremove','qpush','qpushFront'].includes(operation?.value)&&primitiveReplacement([ordered[1]],trace,names[0])){
               const container=T.prune(T.prune(trace.get(ordered[0]).output).item),key=container.args?.[0];
@@ -1592,21 +1629,27 @@ return {option(${args[0]})};
                 ctx.add(`${fn}(${cellBinding(env,names[0])},${value});`);break;
               }
             }
-            const simple=n.body.length===1&&n.body[0].kind==='scope'?n.body[0].body:n.body;
+            const simple=body.length===1&&body[0].kind==='scope'?body[0].body:body;
             const [owner,path]=simple;
             const isolatedPath=!path?.updating||(!stack.length&&!items(info.output).length);
-            if(nativeLocals&&optimizeVectors&&isolatedPath&&names.length===1&&simple.length===2&&owner.kind==='word'&&owner.value===names[0]&&path.kind==='path-update'&&path.updating&&!path.defaulting&&path.path.length===1&&path.path[0].kind==='list-index'&&!path.path[0].optional){
+            const singleIndexPath=isolatedPath&&simple.length===2&&path.kind==='path-update'&&
+              path.path.length===1&&path.path[0].kind==='list-index'&&!path.path[0].optional;
+            const loweredRow=info.updateBody&&operation?.value==='updateAt'&&!customMethod(operation,trace.get(operation)?.effect);
+            const rowUpdate=loweredRow?[body[1].body,body[2].body]:
+              singleIndexPath&&path.updating&&!path.defaulting?path.fields.map(field=>field.body):null;
+            if(nativeLocals&&optimizeVectors&&rowUpdate&&names.length===1&&owner.kind==='word'&&owner.value===names[0]){
               const container=T.prune(T.prune(trace.get(owner).output).item),row=container.tag==='list'&&T.prune(container.item),native=row&&vectorScalar(row);
-              const parts=flatten(path.fields.at(-1).body),push=parts.at(-1);
+              const [indexBody,callback]=rowUpdate;
+              const parts=flatten(callback),push=parts.at(-1);
               if(native&&parts.length===2&&push.kind==='word'&&['vpush','push','Push','::'].includes(push.value)&&!definitions.has(push.value)&&!customMethod(push,trace.get(push)?.effect)&&
-                  primitiveReplacement(path.fields[0].body,trace,names[0])&&primitiveReplacement([parts[0]],trace,names[0])){
-                const index=child(path.fields[0].body)[0],item=child([parts[0]])[0];
+                  primitiveReplacement(indexBody,trace,names[0])&&primitiveReplacement([parts[0]],trace,names[0])){
+                const index=child(indexBody)[0],item=child([parts[0]])[0];
                 ctx.add(`cellRowPush<${native}>(m,${cellBinding(env,names[0])},${readAs(index,'Int')},${readAs(item,native)},${at});`);
                 if(instruction.ir)instruction.ir.memory={binding:'typed-row-update',reason:'primitive-evaluation-before-cell-transfer'};
                 break;
               }
             }
-            if(optimizeVectors&&isolatedPath&&names.length===1&&simple.length===2&&owner.kind==='word'&&owner.value===names[0]&&path.kind==='path-update'&&path.path.length===1&&path.path[0].kind==='list-index'&&!path.path[0].optional&&
+            if(optimizeVectors&&singleIndexPath&&names.length===1&&owner.kind==='word'&&owner.value===names[0]&&
                 path.fields.every(field=>primitiveReplacement(field.body,trace,names[0]))){
               const container=T.prune(T.prune(trace.get(owner).output).item),native=vectorScalar(container);
               const dict=container.tag==='adt'&&container.name==='dict',keyType=dict&&T.prune(container.args[0]);
@@ -1630,7 +1673,7 @@ return {option(${args[0]})};
               if(target)ctx.vectorUpdateCell={node:target,cell:cellBinding(env,names[0])};
             }
             let output;
-            try {output=child(n.body, n.updating ? stack : n.fromStack ? take(stack, names.length) : []);}
+            try {output=child(body, n.updating ? stack : n.fromStack ? take(stack, names.length) : []);}
             finally {ctx.vectorUpdateCell=previousCell;}
             const replacements = take(output, names.length);
             if(n.updating) stack = output;
@@ -1685,7 +1728,9 @@ return {option(${args[0]})};
             break;
           }
           case 'word':
-            stack = word(n, info, stack, ctx, env, reuse,lifetimes.takes.has(n));
+            stack = info.borrowCall
+              ? emit(info.borrowCall,stack,cloneScope(env),holes,trace,ctx)
+              : word(n, info, stack, ctx, env, reuse,lifetimes.takes.has(n));
             break;
           default:
             unsupported(n);
@@ -1926,7 +1971,7 @@ ${spec.fn}(m, ${readAs(source,spec.inputTypes[0])}, nativeVisitorQuote<${native}
     const call = (q, effect, state = stack, into = ctx, tail = false) => callQuote(into,q,effect,state,at,{
       allowInline:into === ctx,tail:tail && into === ctx && ctx.tailPositions?.has(n)
     });
-    if (info.env.has(name)) {
+    if (!n.intrinsicReference && info.env.has(name)) {
       const callable = info.env.get(name).callable;
       const type = callable ? 'Ptr<Quote>' : localType(T.prune(info.output).item);
       const consumeBinding = optimizeVectors && takeBinding;
@@ -1947,7 +1992,70 @@ ${spec.fn}(m, ${readAs(source,spec.inputTypes[0])}, nativeVisitorQuote<${native}
     const method = definitions.methods.get(name);
     const custom = method && !method.specialCast && !method.specialEach && customMethod(n, info.effect);
     if (custom) {
-      callNamed(ctx, custom, info.effect, stack);
+      if(info.effect.borrowedOriginal)stack.push(...callOwnedMethod(ctx,custom,info.effect,take(stack,method.inputCount)));
+      else callNamed(ctx, custom, info.effect, stack);
+      return stack;
+    }
+    if(method?.borrowedReceiver&&!info.effect.borrowedOriginal){
+      const effect=ownedBorrowMethod(info.effect,method);
+      const [ref,...args]=take(stack,method.inputCount);
+      const receiver=T.prune(effect.dispatchType),type=localType(receiver);
+      const cell=`borrowOwner(${ref},${at})`;
+      if(receiver.tag==='list'){
+        const scalar=vectorScalar(receiver);
+        if(name==='push'){
+          const item=scalar||'Value';
+          ctx.add(`borrowVectorPush<${item}>(${cell},${readAs(args[0],item)},${optimizeVectors});`);
+          return stack;
+        }
+        if(name==='pop'){
+          stack.push(ctx.value(`borrowVectorPop<${scalar||'Value'}>(${cell},${optimizeVectors})`,'Adt'));
+          return stack;
+        }
+        if(name==='setAt'){
+          const item=scalar||'Value';
+          ctx.add(`borrowVectorSet<${item}>(m,${cell},${readAs(args[0],'Int')},${readAs(args[1],item)},${optimizeVectors},${at});`);
+          return stack;
+        }
+      }
+      const primitive=type=>type.tag==='atom'&&['int','byte','float','bool','char','string'].includes(type.name);
+      const defaultInstance=(name,type)=>!lookupInstance(definitions.classes.get(name),[type]);
+      if(name==='setAt'&&receiver.name==='string'&&optimizeVectors){
+        ctx.add(`setStringByte(m,borrowedCellStorage<std::string>(${cell}),${readAs(args[0],'Int')},${readAs(args[1],'Byte')},${at});`);
+        return stack;
+      }
+      if(name==='push'&&receiver.name==='set'||receiver.name==='dict'&&(name==='setAt'||method.indexUpdate)){
+        const key=T.prune(receiver.args[0]);
+        // Dictionaries keep the selected, effect-free hash and equality
+        // implementations in the trie, including for structural keys.
+        if(receiver.name==='dict'||primitive(key)&&defaultInstance('hash',key)&&defaultInstance('eq',key)){
+          if(method.indexUpdate){
+            const replace=callback(ctx,args[1],items(effect.input).at(-1),at);
+            ctx.add(`updateBorrowedDictAt(m,${ref},${args[0]},${replace},${name==='tryUpdateAt'},${optimizeVectors},${at});`);
+            return stack;
+          }
+          const trie=receiver.name==='set'?'HashSetBase':'DictBase';
+          const update=receiver.name==='set'?`insertKey(${args[0]})`:`set(${args[0]},${args[1]})`;
+          ctx.add(`updateBorrowedTrie<${trie}>(${cell},${optimizeVectors},[&](${trie}& trie){trie.${update};});`);
+          return stack;
+        }
+      }
+      let container=null;
+      if(method.collectionOperation&&receiver.name==='deque')container='Queue';
+      if(method.collectionOperation&&receiver.name==='heap'){
+        const key=T.prune(receiver.args[0]);
+        if(primitive(key)&&defaultInstance('ord',key))container='Collection';
+      }
+      const source=container?ctx.value(`borrowCollection<${container}>(${cell})`,`BorrowedCollection<${container}>`)
+        :ctx.value(`as<${type}>(readBorrow(${ref},${at}))`,type);
+      const previousCell=ctx.vectorUpdateCell;
+      if(receiver.tag==='list'&&method.indexUpdate)ctx.vectorUpdateCell={node:n,cell};
+      let result;
+      try {result=word(n,{...info,effect,input:effect.input,output:effect.output},[source,...args],ctx,env,!!container&&optimizeVectors);}
+      finally {ctx.vectorUpdateCell=previousCell;}
+      const [updated,...output]=result;
+      ctx.add(`writeBorrow(${ref},${updated},${at});`);
+      stack.push(...output);
       return stack;
     }
     if (method?.collectionQuery) return collectionQuery(ctx,n,info,stack);
@@ -1960,7 +2068,9 @@ ${spec.fn}(m, ${readAs(source,spec.inputTypes[0])}, nativeVisitorQuote<${native}
         stack.push(callBinary(ctx,operation,source,item,info.effect,reuse));
         return stack;
       }
-      return collectionWord(operation,info,stack,ctx,label,reuse);
+      const result=collectionWord(operation,info,stack,ctx,label,reuse);
+      if(name==='pop'){const updated=result.pop(),item=result.pop();result.push(updated,item);}
+      return result;
     }
     if (method?.indexUpdate) {
       const types=items(info.effect.input),container=T.prune(types.at(-3));
@@ -1972,7 +2082,7 @@ ${spec.fn}(m, ${readAs(source,spec.inputTypes[0])}, nativeVisitorQuote<${native}
           || callQuote(inner,q,chain.callback,['old'],at);
         inner.add(result.never?`fail(${at}, "Non-returning update returned");`:`return ${result[0]};`);
         const replace=`[&](Value old) -> Value {\n${inner.lines.join('\n')}\n}`;
-        stack.push(emitVectorUpdate(ctx,n,source,indices,replace,vectorScalar(chain.container)||'Value',[index,q]));
+        stack.push(emitVectorUpdate(ctx,n,source,indices,replace,vectorUpdateItem(chain.container),[index,q]));
         return stack;
       }
       callNamed(ctx, '__tc_'+name, info.effect, stack);
@@ -2149,7 +2259,10 @@ ${inner.lines.join('\n')}
     else if (name === 'rot') { const [a,b,c] = take(stack,3); stack.push(b,c,a); }
     else if (name === 'show') stack.push(shown(ctx,pop(),inputs().at(-1),n));
     else if (name === 'print') ctx.add(ioCall('put',at,rawValue(pop(),inputs().at(-1),n))+';');
-    else if (name === 'readRef') push(`readBorrow(${pop()}, ${at})`);
+    else if (name === 'readRef') {
+      const ref=pop();
+      push(ctx.takeBorrowValue===n?`borrowOwner(${ref},${at})->take()`:`readBorrow(${ref}, ${at})`);
+    }
     else if (name === 'writeRef') {
       const [ref,value] = take(stack,2);
       ctx.add(`writeBorrow(${ref}, ${value}, ${at});`);

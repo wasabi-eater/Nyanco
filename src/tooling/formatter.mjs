@@ -6,6 +6,7 @@ function spacing(left, right, gap) {
   if (opens.has(left.kind) || closes.has(right.kind) || separators.has(right.kind)) return '';
   if (right.kind === 'word' && right.value === ':') return '';
   if (left.kind === '#' && right.kind === '(') return '';
+  if (left.kind === 'word' && left.value === '&') return '';
   if (left.kind === 'word' && ['.', '.?'].includes(left.value) && right.kind === '[') return '';
   if (right.kind === 'word' && ['..', '..='].includes(right.value)) return ' ';
   // Dot access and effect labels distinguish attached and separate tokens.
@@ -62,7 +63,7 @@ export function syntaxFingerprint(program, tokens) {
   const definitions = program.definitions;
   return JSON.stringify([tokens, definitions.initializers, [...definitions]], (key, value) => {
     if (position.has(key)) return undefined;
-    if (typeof value === 'string' && /^@(stack|match|label|block)\d+$/.test(value)) {
+    if (typeof value === 'string' && /^@(stack|match|label|block|deref|update)\d+$/.test(value)) {
       if (!names.has(value)) names.set(value, value.replace(/\d+$/, String(names.size)));
       return names.get(value);
     }

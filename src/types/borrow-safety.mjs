@@ -5,7 +5,7 @@ export function ownerIdentity(node,name){let names=owners.get(node);if(!names){n
 export const loanRegion=()=>({tag:'region',id:next++,name:'loan'+next});
 export function referencedRegions(type,prune,seen=new Set(),found=new Map()){
  if(!type||typeof type!=='object')return found;type=prune(type);if(seen.has(type))return found;seen.add(type);
- if(type.excludeLoan){const nested=referencedRegions(type.row,prune,new Set(seen));for(const [key,region] of nested)if(prune(region)!==type.excludeLoan)found.set(key,region);return found;}
+ if(type.excludeLoan){const nested=referencedRegions(type.row,prune,new Set(seen));for(const [key,region] of nested)if(prune(region)!==prune(type.excludeLoan))found.set(key,region);return found;}
  if(type.name==='borrowMut'&&type.args?.[0]){const region=prune(type.args[0]);found.set(region,region);}
  if(type.tag==='adt'&&type.name==='mutref'){const region=prune(type.args[0]);found.set(region,region);}
  // Walk types, capture metadata and latent effect dependencies. A borrowed

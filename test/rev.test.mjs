@@ -13,7 +13,7 @@ const source=`unrev : std.rev int -> int
 unrev (std.rev.Rev x) = x
 main =
     print (sortBy [1, 3, 2] {Rev})
-    heap [Rev 3, Rev 1, Rev 2]; pop; drop; unwrap; unrev; print
+    heap [Rev 3, Rev 1, Rev 2]; pop; swap; drop; unwrap; unrev; print
     print (Rev 2 < Rev 1 && Rev 2 <= Rev 2)
     print (Rev 1 > Rev 2 && Rev 1 >= Rev 1)
     print (Rev 1 == Rev 1 && Rev 1 /= Rev 2)

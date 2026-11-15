@@ -13,7 +13,11 @@ export function vectorOwnership(definitions,nodes,{local=false}={}) {
   const pop=()=>stack.pop()||null,forget=()=>{stack.forEach(escape);for(const x of env.values())escape(x);stack.length=0;};
   for(const n of body){
    if(n.kind==='application'){walk([...n.body.slice(1),n.body[0]],stack,env,remaining,locals);continue;}
-   if(n.kind==='scope'){walk(n.body,stack,new Map(env),remaining,locals);continue;}
+   if(n.kind==='scope'){
+    if(n.single){const result=walk(n.body,[],new Map(env),remaining,locals);stack.push(result.pop()||null);}
+    else walk(n.body,stack,new Map(env),remaining,locals);
+    continue;
+   }
    if(n.kind==='list'){walk(n.body,[],new Map(env),remaining,locals).forEach(escape);stack.push({unique:true});continue;}
    if(n.kind==='literal'){stack.push(null);continue;}
    if(n.kind==='quote'||n.kind==='local-function'){for(const v of env.values())escape(v);unit(n.body,true);if(n.kind==='quote')stack.push(null);else env.set(n.name,null);continue;}

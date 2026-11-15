@@ -100,6 +100,8 @@ main =
 
 test('escaped captures, shadowing, borrowed cells, effects and loop cancellation match the VM',{skip:!available},()=>{
  const p=compile(`effect ask : -> int
+bumpBorrowed : &int ->
+bumpBorrowed r = r.* ! + 2
 make start = start -> mut n; {n ! + (fromInt 1); n}
 makeFloat start = start -> mut n; {n ! + 1.0; n}
 addOffset offset = {+ offset}
@@ -127,7 +129,7 @@ main =
     print x
     0 -> mut total
     each (0 .. 6) {-> i; when (i == 4) {cancel}; total ! + i}
-    borrow mut total as r {writeRef r (readRef r + 2)}
+    bumpBorrowed &total
     print total
     handle {total ! + ask} {ask: {-> k; resume 7 k}}
     print total

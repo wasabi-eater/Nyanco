@@ -349,7 +349,7 @@ func(m *Machine) collectionOp(name string,source,value any,less func(any,any)boo
 }
 
 type BorrowRef struct{cell *Cell;parent *BorrowRef;live bool}
-func beginBorrow(owner any,loc string)*BorrowRef{switch x:=owner.(type){case *Cell:return &BorrowRef{cell:x,live:true};case *BorrowRef:if !x.live{fail(loc,"Borrow target is not live")};x.live=false;return &BorrowRef{cell:x.cell,parent:x,live:true}};fail(loc,"borrow mut requires a mutable variable or reference");return nil}
+func beginBorrow(owner any,loc string)*BorrowRef{switch x:=owner.(type){case *Cell:return &BorrowRef{cell:x,live:true};case *BorrowRef:if !x.live{fail(loc,"Borrow target is not live")};x.live=false;return &BorrowRef{cell:x.cell,parent:x,live:true}};fail(loc,"& requires a mutable variable or reference");return nil}
 func(r *BorrowRef)close(){r.live=false;if r.parent!=nil{r.parent.live=true}}
 func readBorrow(value any,loc string)any{r,ok:=value.(*BorrowRef);if !ok||!r.live{fail(loc,"Borrowed reference is outside its lifetime")};return r.cell.value}
 func writeBorrow(value,item any,loc string){r,ok:=value.(*BorrowRef);if !ok||!r.live{fail(loc,"Borrowed reference is outside its lifetime")};r.cell.value=item}

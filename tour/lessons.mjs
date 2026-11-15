@@ -363,14 +363,15 @@ main =
     print (testBit 8 3)
     print (clearBit 7 1)`,['2','7','8','True','5'],'シフト幅を 4 に変更してください。'],
 ['borrow','一時的な可変借用',[
-  'borrow mut x as r {…} は、ブロック内だけ変数への可変アクセスを r に預けます。readRef は現在値を読み、writeRef は新しい値を書き込みます。',
-  '借用中は元の x を直接使えません。参照を外に持ち出すこともできません。型に現れる borrowMut は、どの借用に対する操作かを追跡します。'
-],`main =
+  'f &x は、関数の実行中だけ可変変数 x を借用します。関数は型に & を付けて参照を受け取り、r.* で値を読み、r.* ! f で更新できます。',
+  '参照を関数の外へ持ち出すことはできません。通常の値を渡すと、関数は更新後の値をスタックに返します。'
+],`bump : &int ->
+bump r = r.* ! + 2
+main =
     mut value <- 10
-    borrow mut value as r {
-        writeRef r (readRef r + 2)
-    }
-    print value`,['12'],'借用中に print value を追加し、型検査のメッセージを読んでください。'],
+    bump &value
+    print value
+    bump 20; print`,['12','22'],'関数の更新式を変更して、2つの出力を比べてください。'],
 ]),
 ...chapter('列を作る・変換する・集約する', [
 ['ranges','範囲 .. と ..=',[

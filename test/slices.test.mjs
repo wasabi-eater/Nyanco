@@ -42,8 +42,8 @@ instance indexGet box where
 instance indexSet box where
     key : int
     item : int
-    setAt (Box xs) i item = Box (setAt xs i item)
-    updateAt (Box xs) i f = Box (updateAt xs i {call f; + 100})
+    setAt r i item = r.* -> Box xs; r.* <<- Box (setAt xs i item)
+    updateAt r i f = r.* -> Box xs; r.* <<- Box (updateAt xs i {call f; + 100})
 `;
 test('slice instances specialize user types in syntax and ordinary calls',()=>{
  assert.equal(format(evaluate(custom+'main = (Box [0,1,2]).[1:2], sliceFrom (Box [0,1,2]) 1, (Box [0,1,2]).[:1]').stack),'[(Box [1]), (Box [1, 2]), (Box [0])]');

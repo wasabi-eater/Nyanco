@@ -253,7 +253,7 @@ main =
     print (nested (Wrapped (Small 2 7)))
     [9].?[0]; readOption; print
     [9].?[1]; readOption; print
-    [3,4]; pop; drop; readOption; print
+    [3,4]; pop; swap; drop; readOption; print
     print ([9].?[0] == Some 9)
     print (Some 2 < Some 3)
 `);

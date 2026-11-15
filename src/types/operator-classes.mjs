@@ -79,19 +79,19 @@ export function installOperatorClasses(classes,methods) {
     classes.set(name,{name,param,associated,methods:new Map([[name,m]]),instances:new Map(),standard:true,collectionQuery:true});
     methods.set(name,m);
   }
-  for(const [name,signature] of [['push',"'c 'item -> 'c"],['pop',"'c -> ( option 'item ) 'c"],['peek',"'c -> ( option 'item )"]]){
+  for(const [name,signature] of [['push',"& 'c 'item ->"],['pop',"& 'c -> ( option 'item )"],['peek',"'c -> ( option 'item )"]]){
     if(classes.has(name))continue;
     const param="'c",associated=[{name:'item',owner:name,param:"'item"}];
-    const m={name,className:name,param,signature,inputCount:name==='push'?2:1,dispatchIndex:0,collectionOperation:true};
+    const m={name,className:name,param,signature,inputCount:name==='push'?2:1,dispatchIndex:0,collectionOperation:true,borrowedReceiver:name!=='peek'};
     classes.set(name,{name,param,associated,methods:new Map([[name,m]]),instances:new Map(),standard:true,collectionOperation:true});
     methods.set(name,m);
   }
   for(const [name,method] of [['indexGet','at'],['indexSet','setAt']])if(!classes.has(name)){
     const associated=[{name:'key',owner:name,param:"'indexKey"},{name:'item',owner:name,param:"'indexItem"}],param="'c";
-    const m={name:method,className:name,param,signature:method==='at'?"'c 'indexKey -> 'indexItem / {exn}":"'c 'indexKey 'indexItem -> 'c / {exn}",inputCount:method==='at'?2:3,dispatchIndex:0,specialIndex:true};
+    const m={name:method,className:name,param,signature:method==='at'?"'c 'indexKey -> 'indexItem / {exn}":"& 'c 'indexKey 'indexItem -> / {exn}",inputCount:method==='at'?2:3,dispatchIndex:0,specialIndex:true,borrowedReceiver:method==='setAt'};
     const members=new Map([[method,m]]);
     if(name==='indexSet')for(const name of ['updateAt','tryUpdateAt']){
-      members.set(name,{...m,name,indexUpdate:true,signature:"'c 'indexKey { 'indexItem -> 'indexItem / { | 'e } } -> 'c / { exn | 'e }"});
+      members.set(name,{...m,name,indexUpdate:true,signature:"& 'c 'indexKey { 'indexItem -> 'indexItem / { | 'e } } -> / { exn | 'e }"});
     }
     classes.set(name,{name,param,associated,methods:members,instances:new Map(),standard:true,indexClass:true});
     for(const [name,method] of members)methods.set(name,method);

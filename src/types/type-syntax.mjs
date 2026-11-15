@@ -44,11 +44,16 @@ export function typeSyntax(tokens, dataTypes, parameters, fail) {
       return {tag:'param',name};
     fail(`Unknown type or undeclared type parameter: ${name ?? '<end>'}`);
   }
-  function types(stop) {
+  function types(stop, borrowInputs = false) {
     const items=[];
     while(i<tokens.length && ![stop,'}',')',',','|','/'].includes(tokens[i])) {
       const name=typeName(tokens[i]),declaration=dataTypes.get(name);
-      if(declaration?.postfix) {
+      if(name==='&' && borrowInputs) {
+        i++;
+        const item=type();
+        if(['stack-row','stack-sequence'].includes(item.tag))fail('A mutable reference requires a value type');
+        items.push({tag:'borrow-input',item});
+      } else if(declaration?.postfix) {
         i++;
         const count=declaration.parameters.length;
         if(items.length<count)fail(`Type ${name} requires ${count} preceding type arguments`);
@@ -62,7 +67,7 @@ export function typeSyntax(tokens, dataTypes, parameters, fail) {
     if(tokens[i]==='(')do{if(tokens[close]==='(')depth++;if(tokens[close]===')')depth--;close++;}while(depth && close<tokens.length);
     const grouped=tokens[i]==='(' && (tokens[close]===stop || tokens[close]===undefined);
     if(grouped)i++;
-    const items=types(stop);
+    const items=types(stop,stop==='->');
     if(grouped)expect(')');
     return items;
   }

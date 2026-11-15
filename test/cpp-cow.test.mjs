@@ -285,3 +285,123 @@ main =
   assert.equal(run.stdout.replaceAll('\r\n','\n').trimEnd(),output);
  });
 });
+
+test('parallel and borrowed vector updates reuse unique storage',{skip:!available},()=>{
+ const program=compile(`appendBorrowed : &[int] int ->
+appendBorrowed r item = r.* ! vpush item
+main =
+    mut v <- [1,2,3]
+    push &v 4; pop &v; drop
+    appendBorrowed &v 4; pop &v; drop
+    setAt &v 1 9
+    updateAt &v 0 {+ 10}
+    v.[1], v.[2] ! swap
+    v.[0] ! + 1
+    v.[1] ! _ + v.[0]
+    print v
+    saved <- v
+    v.[0], v.[2] ! swap
+    print saved; print v
+    print (catch {updateAt &v 0 {exn "stop"}; 0})
+    print v
+    mut heapValue <- heap [3,1]
+    push &heapValue 2; pop &heapValue; print
+    mut queue <- deque [4,5]
+    push &queue 6; pop &queue; print
+    mut text <- "é"
+    print (catch {setAt &text 0 (byte 0); 0})
+    print text
+`);
+ const expected=[];
+ new VM({...program,output:line=>expected.push(line)}).evaluate('main');
+ let ir;
+ const code=transpileCpp(program,{onIR:value=>ir=value});
+ assert.ok(verifyTypedIR(ir));
+ assert.match(code,/borrowVectorPush<Int>/);
+ assert.match(code,/borrowVectorPop<Int>/);
+ assert.match(code,/borrowVectorSet<Int>/);
+ assert.match(code,/borrowCollection<Collection>/);
+ assert.match(code,/borrowCollection<Queue>/);
+ native(withVectorCopyCounter(code),run=>{
+  assert.equal(run.stdout.replaceAll('\r\n','\n').trimEnd(),expected.join('\n'));
+  assert.equal(run.stderr.trim(),'1');
+ });
+});
+
+test('typed vector paths reuse both jagged layouts and preserve parallel update semantics',{skip:!available},()=>{
+ const program=compile(`main =
+    mut literal <- [[10,20],[30,40]]
+    literal.[0].[0], literal.[1].[1] ! swap
+    print literal.[0].[0]; print literal.[1].[1]
+    literal.[0].[0], literal.[-2].[-2] ! drop, drop, 1, 2
+    print literal.[0].[0]
+    mut collected <- vmap (0 .. 3) {vector (0 .. (_ + 2))}
+    collected.[2].[1] ! _ + collected.[1].[2]
+    collected.[2] ! vpush 99
+    print collected.[2].[1]; print collected.[2].[-1]
+    print (catch {collected.[0].[0], collected.[1].[0] ! exn "stop"; 0})
+    print collected.[0].[0]; print collected.[1].[0]
+    print (catch {collected with {[0][9] = (exn "replacement")}})
+    saved <- collected
+    collected.[0].[0], collected.[2].[1] ! swap
+    print saved.[0].[0]; print saved.[2].[1]
+    print collected.[0].[0]; print collected.[2].[1]
+    print (catch {collected.[0], collected.[0].[1] ! drop, drop, [1], 9; 0})
+    print collected.[0].[1]
+    print (catch {collected with {[9][0] = (exn "unreachable")}})
+`);
+ const expected=[];
+ new VM({...program,output:line=>expected.push(line)}).evaluate('main');
+ const code=transpileCpp(program);
+ const conversion='std::vector<T> data; data.reserve(base->size());';
+ assert.match(code,/writeVectorChild/);
+ assert.ok(code.includes(conversion));
+ const counted=withVectorCopyCounter(code).replace('inline unsigned copies=0;', 'inline unsigned copies=0, conversions=0;')
+  .replace(conversion,'++conversions; '+conversion)
+  .replace('<< nyanco::copies << "\\n"', '<< nyanco::copies << "," << nyanco::conversions << "\\n"');
+ native(counted,run=>{
+  assert.equal(run.stdout.replaceAll('\r\n','\n').trimEnd(),expected.join('\n'));
+  // The snapshot shares the root and the two changed rows. The failed
+  // overlapping update also copies the root to preserve it for the handler.
+  assert.equal(run.stderr.trim(),'4,0');
+ });
+});
+
+test('borrowed dictionary updates copy only when a snapshot is live',{skip:!available},()=>{
+ const program=compile(`data key = Key int deriving eq
+instance hash key where
+    hash (Key n) = 0
+main =
+    mut d <- [0: 10, 1: 20]
+    updateAt &d 0 {+ 1}
+    tryUpdateAt &d 1 {* 2}
+    tryUpdateAt &d 9 {exn "missing"}
+    print (catch {updateAt &d 0 {exn "stop"}; 0})
+    print d.[0]; print d.[1]
+    saved <- d
+    updateAt &d 0 {+ 2}
+    print saved.[0]; print d.[0]
+    mut tuples <- [#(0, 1): 10, #(1, 0): 20]
+    setAt &tuples #(0, 1) 11
+    updateAt &tuples #(1, 0) {+ 3}
+    print tuples.[#(0, 1)]; print tuples.[#(1, 0)]
+    mut collisions <- [(Key 1): 10, (Key 2): 20]
+    setAt &collisions (Key 2) 21
+    updateAt &collisions (Key 1) {+ 3}
+    print collisions.[Key 1]; print collisions.[Key 2]
+`);
+ const expected=[];
+ new VM({...program,output:line=>expected.push(line)}).evaluate('main');
+ const code=transpileCpp(program);
+ const clone='return std::make_shared<HashTrie>(*this);';
+ const entry='return nyanco::runTask(coroutineMain());';
+ assert.match(code,/updateBorrowedDictAt\(m,/);
+ assert.ok(code.includes(clone));
+ assert.ok(code.includes(entry));
+ native(code.replace('namespace nyanco {','namespace nyanco {\ninline unsigned dictCopies=0;')
+  .replace(clone,'++dictCopies; '+clone)
+  .replace(entry,'int status=nyanco::runTask(coroutineMain()); std::cerr << nyanco::dictCopies << "\\n"; return status;'),run=>{
+  assert.equal(run.stdout.replaceAll('\r\n','\n').trimEnd(),expected.join('\n'));
+  assert.equal(run.stderr.trim(),'1');
+ });
+});

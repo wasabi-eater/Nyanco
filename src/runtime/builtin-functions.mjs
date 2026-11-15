@@ -12,7 +12,7 @@ export function withStandardFunctions(definitions,{installClasses=true}={}){
   const clauses=[{patterns:parameters.map(value=>({...token,kind:'word',value})),body:parseExpression(body,'<standard>',result.constructors),token:{...token,value:name}}];if(signature)clauses.signature=signature;result.set(name,clauses);
  };
  installUnwrap(result,add);
- const required=installClasses?['or','eq','ord','hash','show','length','isEmpty','in','push','pop','peek']:['or'];
+ const required=installClasses?['or','eq','ord','hash','show','length','isEmpty','in','push','pop','peek','indexGet','indexSet']:['or'];
  if(required.some(name=>!result.classes.has(name))){
   const classes=new Map(result.classes),methods=new Map(result.methods);
   installOperatorClasses(classes,methods);

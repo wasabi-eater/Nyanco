@@ -1,4 +1,4 @@
-const keywords=new Set('import as pub open data class instance effect type deriving where case otherwise handle mask borrow mut with below do end'.split(' '));
+const keywords=new Set('import as pub open data class instance effect type deriving where case otherwise handle mask mut with below do end'.split(' '));
 const types=new Set('int float byte char string bool vector stream range option result dict deque heap set mutref continuation'.split(' '));
 
 // Tolerant of unfinished input; always preserve the original text exactly.
@@ -15,7 +15,7 @@ export function renderHighlight(source, paint) {
       if(c==='"'){out+=string();continue;}
       if(/^\\[ \t]*(?:\r?\n|$)/.test(rest)){out+=paint('escape',c);i++;continue;}
       if(c==='{'){out+=paint('operator',c);i++;out+=code(true);continue;}
-      const match=rest.match(/^(?:@[a-zA-Z_][a-zA-Z0-9_]*|\$+\d*|_+\d*(?![a-zA-Z0-9_'])|'[a-z][a-zA-Z0-9_']*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[a-zA-Z_][a-zA-Z0-9_']*|\.<<\.|\.>>\.|\.&\.|\.\|\.|\.\.=|\.\.|=>|->>|->|<<-|<-|::|==|\/=|<=|>=|\+\+|\?\?<-|\?\?=|\?\?|&&|\|\||[~?:|!+*/%\^<>=-])/);
+      const match=rest.match(/^(?:@[a-zA-Z_][a-zA-Z0-9_]*|\$+\d*|_+\d*(?![a-zA-Z0-9_'])|'[a-z][a-zA-Z0-9_']*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[a-zA-Z_][a-zA-Z0-9_']*|\.<<\.|\.>>\.|\.&\.|\.\|\.|\.\*|\.\.=|\.\.|=>|->>|->|<<-|<-|::|==|\/=|<=|>=|\+\+|\?\?<-|\?\?=|\?\?|&&|\|\||[&~?:|!+*/%\^<>=-])/);
       if(!match){out+=paint(null,c);i++;continue;}
       const text=match[0];i+=text.length;
       const kind=keywords.has(text)?'keyword':types.has(text)||text.startsWith("'")?'type':/^[A-Z]/.test(text)?'constructor':/^\d/.test(text)?'number':/^[_$~]/.test(text)&&/^[_$~]+\d*$/.test(text)?'stack':text.startsWith('@')?'label':/^[a-zA-Z_]/.test(text)?null:'operator';
