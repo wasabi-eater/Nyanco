@@ -1358,12 +1358,13 @@ export class VM {
     if(xs?.kind==='stream') {
       if(xs.mode==='partition'){
         const iteration={...t,label:xs.label,cancelOnly:false,breakTarget:t.loopTarget};
-        let pending=[],lastKey,hasKey=false;
-        const emit=function*(items){yield* consume(xs.operation==='chunkBy'?{kind:'stream',mode:'snapshot',items}:items);};
+        let pending=[],lastKey,firstKey,hasKey=false;
+        const emit=function*(items){yield* consume(xs.operation==='chunkBy'?{kind:'tuple',items:[firstKey,{kind:'stream',mode:'snapshot',items}]}:items);};
         const completed=yield* vm.loop(vm.walk(xs.source,function*(item){
           if(xs.operation==='chunkBy'){
             const local=[item];yield* vm.call(xs.block,local,t);vm.need(local,1,t);const key=local.pop();
             if(hasKey&&!equal(lastKey,key)){const ready=pending;pending=[];yield* emit(ready);}
+            if(!pending.length)firstKey=key;
             pending.push(item);lastKey=key;hasKey=true;
           }else{
             pending.push(item);

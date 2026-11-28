@@ -108,8 +108,8 @@ main =
     print (catch {[1] with [99] = replacement})
     rows <- [vbytes "abcdefghz", [byte 0, byte 0], vbytes "abcdefgh", [], [byte 0], vbytes "abcdefgha", [byte 255]]
     print (sort (map rows {}))
-    print (vector (map (chunkBy [1,1,2,1,1,1] {}) {count}))
-    print (vector (map (chunkBy [1,2,-1,3] {>= 0}) {count}))
+    print (vector (map (chunkBy [1,1,2,1,1,1] {}) {count _.1}))
+    print (vector (map (chunkBy [1,2,-1,3] {>= 0}) {.1; count}))
     print (orderedCounts [3,1,3,3,2,1])
     orderedCounts [3,1,3,3,2,1]; map {twice _.1}; vector; print
     orderedCounts [3,1,3,3,2,1]; map {.1; print $} -> later
@@ -124,11 +124,22 @@ main =
     print ((pairs with [0] = #(8, 12)).[0]); print pairs.[0]
     orderedCounts [[1],[1],[2,3]]; map {(length _.0) + _.1}; vector; print
     groups <- chunkBy [1,1,2] {}
-    print (vector (map groups {count}))
-    print (vector (map groups {vector}))
+    print (vector (map groups {count _.1}))
+    print (vector (map groups {-> #(key, group); #(key, vector group)}))
     offsets <- streamWithOffset 10
     print (vector offsets); print (vector offsets)
-    print (handle {chunkBy [1,1,2] {classify}; map {vector}; vector} {classify: {-> value k; resume value k}})
+    print (handle {chunkBy [1,1,2] {classify}; map {-> #(key, group); #(key, vector group)}; vector} {classify: {-> value k; resume value k}})
+    print (chunkBy [] {nop}; map {-> #(key, group); #(key, vector group)}; vector)
+    print (chunkBy ["a","b","cc","dd","e"] {length}; map {-> #(key, group); #(key, vector group)}; vector)
+    print (chunkBy [1,2,3] {#(_ % 2, "key")}; map {-> #(key, group); #(key, vector group)}; vector)
+    mut calls <- 0
+    lazyGroups <- chunkBy [1,1,2,2,1] {calls ! + 1}
+    print calls
+    savedGroups <- vector lazyGroups
+    print calls
+    print (savedGroups; map {-> #(key, group); #(key, vector group)}; vector)
+    print (savedGroups; map {-> #(key, group); #(key, vector group)}; vector)
+    print (chunkBy [1,1,2,3] {when ($ == 3) {cancel}}; map {-> #(key, group); #(key, vector group)}; vector)
 `);
   const expected=[];
   new VM({...program,output:line=>expected.push(line)}).evaluate('main');

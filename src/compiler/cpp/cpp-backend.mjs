@@ -2489,8 +2489,14 @@ ${handler.lines.join('\n')}
       if (name === 'map' && !n.handlerLabel && singleUseValue(chunks,ctx,source,stack) &&
           quote?.ctx === ctx && !quote.node.blockLabel && !quote.types.has('count') &&
           definitions.get('count')?.[0]?.token.file === '<standard>') {
-        const body = quote.node.body.filter(node=>node.kind!=='capture' || node.slots.length);
-        if (body.length===1 && body[0].kind==='word' && body[0].value==='count') {
+        const flatten = nodes => nodes.flatMap(node => node.kind==='application'
+          ? flatten([...node.body.slice(1),node.body[0]]) : node.kind==='scope' && node.access
+            ? flatten(node.body) : node.kind==='capture' && !node.slots.length ? [] : [node]);
+        const body = flatten(quote.node.body);
+        const slot = body[0]?.kind==='capture' && body[0].slots.length===1 && body[0].slots[0];
+        if (slot && slot.index===0 && !slot.peek && !slot.capturedName && body[1]===slot) body.splice(0,2);
+        if (body.length===2 && body[0].kind==='tuple-index' && body[0].index===1 &&
+            body[1].kind==='word' && body[1].value==='count') {
           // The only observer of each group is count, so do not build its stream.
           ctx.lines[chunks.line] = `${representation(source)} ${source} = partition<Partition::chunkBy,true,${chunks.types}>(${chunks.arguments});`;
           knownChunks.delete(source);

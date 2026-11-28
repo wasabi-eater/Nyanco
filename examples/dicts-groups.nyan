@@ -2,7 +2,7 @@
 main =
     print (vector (windows [0, 1, 2, 3] 3))
     print (vector (chunks [0, 1, 2, 3] 3))
-    print (vector (map (chunkBy [1, 2, -1, -2, 3] {>= 0}) {vector}))
+    print (vector (map (chunkBy [1, 2, -1, -2, 3] {>= 0}) {-> #(key, group); #(key, vector group)}))
     print (groupBy [0, 1, 2, 3] {% 2})
     [0: "a", 1: "b"] -> d
     print d.[0]

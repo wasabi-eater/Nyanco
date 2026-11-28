@@ -2556,17 +2556,20 @@ enum class Partition { windows, chunks, chunkBy };
 template <Partition Mode, bool CountGroups, typename T, typename K, typename Map, typename Equal>
 Ptr<Stream> partition(TypedWalk<T> source, Int count, Map key, Equal eq, Ptr<Label> label) {
     using Output = std::conditional_t<CountGroups,Int,
-        std::conditional_t<Mode == Partition::chunkBy,Ptr<Stream>,Ptr<VectorBase>>>;
+        std::conditional_t<Mode == Partition::chunkBy,Ptr<Tuple>,Ptr<VectorBase>>>;
     return typedStream<Output>([=](Machine& parent,const TypedVisit<Output>& visit) {
         loop(parent,[&](Machine& m){
             std::vector<T> pending;
-            K last{};
+            K last{},first{};
             Int groupSize = 0;
             const auto emit = [&] {
                 if constexpr (CountGroups) visit(groupSize);
-                else if constexpr (Mode == Partition::chunkBy) visit(typedStream<T>([saved=pending](Machine&,const TypedVisit<T>& visit){
-                    for (const auto& value : saved) visit(value);
-                }));
+                else if constexpr (Mode == Partition::chunkBy) {
+                    auto group = typedStream<T>([saved=pending](Machine&,const TypedVisit<T>& visit){
+                        for (const auto& value : saved) visit(value);
+                    });
+                    visit(nativeTuple(std::tuple<K,Ptr<Stream>>{first,std::move(group)}));
+                }
                 else visit(streamVector(pending));
             };
             source(m,[&](T typedItem){
@@ -2575,6 +2578,7 @@ Ptr<Stream> partition(TypedWalk<T> source, Int count, Map key, Equal eq, Ptr<Lab
                     if constexpr (std::is_same_v<Map,decltype(nullptr)>) k = typedItem;
                     else k = key(m,typedItem);
                     if (groupSize && !eq(m,last,k)) { emit(); groupSize=0; pending.clear(); }
+                    if constexpr (!CountGroups) if (!groupSize) first = k;
                     last = std::move(k);
                     ++groupSize;
                     if constexpr (!CountGroups) pending.push_back(std::move(typedItem));

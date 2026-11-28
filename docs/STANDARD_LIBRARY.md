@@ -26,7 +26,13 @@
 
 `zip` は短い方が尽きたところで止まり、各ペアをtupleにします。`zipWith xs ys f` は各ペアに `f` を適用します。`unzip` はtupleの列を2本のvectorに分けます。
 
-`windows xs n` は重なりのある固定長の窓、`chunks xs n` は重ならないまとまりを返します。`chunks` は末尾の短いまとまりも返します。`chunkBy xs key` はキーが等しい隣接区間に分け、`groupBy xs key` は位置によらず同じキーの要素を辞書にまとめます。
+`windows xs n` は重なりのある固定長の窓、`chunks xs n` は重ならないまとまりを返します。`chunks` は末尾の短いまとまりも返します。`chunkBy xs key` はキーが等しい隣接区間に分け、`#(キー, 区間の stream)` の stream を返します。キーは各区間の先頭要素に対して計算した値です。`groupBy xs key` は位置によらず同じキーの要素を辞書にまとめます。
+
+```nyanco
+[1, 2, -1, -2, 3]; chunkBy {>= 0}
+map {-> #(key, group); #(key, vector group)}; vector
+-- [#(True [1, 2]), #(False [-1, -2]), #(True [3])]
+```
 
 `sortBy`、`maxiBy`、`miniBy` のquotationは比較キーを1つ返します。`reverse`、`sort`、`sortBy` はvector、`maxi` と `mini` の系列は `option` を返します。2値を比較する場合は `max` と `min` を使います。`all` と `any` は判定が確定したところで走査を打ち切ります。
 

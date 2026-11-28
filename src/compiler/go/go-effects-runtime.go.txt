@@ -205,10 +205,10 @@ func(m *Machine) partitionCount(value any,name,loc string) int64 {
  n,ok:=value.(int64);if !ok||n<=0{m.perform("exn",[]any{name+": size must be a positive integer"},loc,true);fail(loc,"Non-returning effect returned")};return n
 }
 func(m *Machine) partitionItems(walk func(*Machine,func(any)),key func(any)any,count int64,mode string,visit func(any),loc string){
- pending:=[]any{};var last any;hasKey:=false
- emit:=func(items []any){snapshot:=append([]any{},items...);if mode=="chunkBy"{visit(&Stream{func(m *Machine,v func(any)){for _,x:=range snapshot{v(x)}}})}else{visit(snapshot)}}
+ pending:=[]any{};var last,first any;hasKey:=false
+ emit:=func(items []any){snapshot:=append([]any{},items...);if mode=="chunkBy"{visit(&Tuple{[]any{first,&Stream{func(m *Machine,v func(any)){for _,x:=range snapshot{v(x)}}}}})}else{visit(snapshot)}}
  walk(m,func(item any){
-  if mode=="chunkBy"{k:=key(item);if hasKey&&!equal(last,k){emit(pending);pending=[]any{}};pending=append(pending,item);last=k;hasKey=true
+  if mode=="chunkBy"{k:=key(item);if hasKey&&!equal(last,k){emit(pending);pending=[]any{}};if len(pending)==0{first=k};pending=append(pending,item);last=k;hasKey=true
   }else{pending=append(pending,item);if int64(len(pending))==count{emit(pending);if mode=="windows"{pending=append([]any{},pending[1:]...)}else{pending=[]any{}}}}
  })
  if len(pending)>0&&mode!="windows"{emit(pending)}

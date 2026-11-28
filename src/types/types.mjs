@@ -785,7 +785,7 @@ function builtinSchemes() {
     const s=row(),source=variable(),item=variable(),key=variable(),latent=variable('effect-row'),callback=variable('effect-row');requireIterable(source,item,null,latent);
     if(name==='groupBy')requireClass('hash',key);
     const keyed=['chunkBy','groupBy'].includes(name),arg=keyed?quote(push(EMPTY,item),push(EMPTY,key),callback):INT;
-    const result=name==='groupBy'?adt('dict',[key,list(item)]):{tag:'stream',item:name==='chunkBy'?{tag:'stream',item,effects:effects()}:list(item),effects:effects([],[{row:latent},...(keyed?[{row:callback}]:[])])};
+    const result=name==='groupBy'?adt('dict',[key,list(item)]):{tag:'stream',item:name==='chunkBy'?tuple([key,{tag:'stream',item,effects:effects()}]):list(item),effects:effects([],[{row:latent},...(keyed?[{row:callback}]:[])])};
     if(name!=='groupBy')result.effects=effects([],[{row:result.effects,exclude:['cancel','break'],loop:true,breakOutput:EMPTY}]);
     const output=push(s,result),performed=name==='groupBy'?effects([],[{row:latent,exclude:['cancel','break'],loop:true,breakOutput:output},{row:callback,exclude:['cancel','break'],loop:true,breakOutput:output}]):keyed?effects():effects([{name:'exn',args:[]}]);
     out.set(name,generalize(quote(stack(s,source,arg),output,performed)));
@@ -1427,9 +1427,9 @@ class Inference {
       if(value.mode==='dict-values'){const k=variable(),v=variable();unify(this.value(value.source,token),adt('dict',[k,v]),token);return {tag:'stream',item:v,effects:effects()};}
       if(value.mode==='snapshot'){const item=variable();for(const v of value.items)unify(item,this.value(v,token),token);return {tag:'stream',item,effects:effects()};}
       if(value.mode==='partition'){
-        const item=variable(),latent=variable('effect-row'),deps=[{row:latent}];requireIterable(this.value(value.source,token),item,token,latent);
-        if(value.operation==='chunkBy'){const key=variable(),block=this.value(value.block,token);unify(block,quote(push(EMPTY,item),push(EMPTY,key)),token);deps.push({row:block.effects});}
-        return {tag:'stream',item:value.operation==='chunkBy'?{tag:'stream',item,effects:effects()}:list(item),effects:effects([],[{row:effects([],deps),exclude:['cancel','break'],loop:true,breakOutput:EMPTY,label:value.label?.key}])};
+        const item=variable(),key=variable(),latent=variable('effect-row'),deps=[{row:latent}];requireIterable(this.value(value.source,token),item,token,latent);
+        if(value.operation==='chunkBy'){const block=this.value(value.block,token);unify(block,quote(push(EMPTY,item),push(EMPTY,key)),token);deps.push({row:block.effects});}
+        return {tag:'stream',item:value.operation==='chunkBy'?tuple([key,{tag:'stream',item,effects:effects()}]):list(item),effects:effects([],[{row:effects([],deps),exclude:['cancel','break'],loop:true,breakOutput:EMPTY,label:value.label?.key}])};
       }
       if(value.mode==='zip'){const a=variable(),b=variable(),le=variable('effect-row'),re=variable('effect-row');requireIterable(this.value(value.left,token),a,token,le);requireIterable(this.value(value.right,token),b,token,re);return {tag:'stream',item:tuple([a,b]),effects:effects([],[{row:effects([],[{row:le},{row:re}]),exclude:['break','cancel'],breakOutput:EMPTY,loop:true,label:value.label?.key}])};}
       if(value.mode==='combinatorial'){

@@ -84,7 +84,7 @@ main =
         yield 1; yield 1
     }
     zip source (Bag ["z","a","b"]); sortBy {_.1}; print
-    chunkBy source {}; map {count}; vector; print
+    chunkBy source {}; map {count _.1}; vector; print
     windows source 2; vector; print
     combinations source 2; vector; print
     values [0: 2, 1: 1]; sort; print
