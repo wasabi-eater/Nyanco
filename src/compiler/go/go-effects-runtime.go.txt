@@ -17,11 +17,16 @@ func resumeContinuation(value any,args []any,loc string) []any {
 }
 func(m *Machine) perform(name string,args []any,loc string,never bool) []any {return m.performRoute(name,args,loc,never,nil,0)}
 func(m *Machine) performRoute(name string,args []any,loc string,never bool,target *EffectTarget,skip int) []any {
- if m.effects==nil{if target!=nil||skip>0{fail(loc,"Unhandled routed effect: "+name)};if name=="exn"{fail(loc,"Exception: "+args[0].(string))};if name=="put"{printValue(args[0]);return nil};if name=="read"{return []any{readLine(loc)}};fail(loc,"Unhandled effect: "+name)}
+ if m.effects==nil{if target!=nil||skip>0{fail(loc,"Unhandled routed effect: "+name)};if name=="exn"{fail(loc,"Exception: "+args[0].(string))};if name=="put"{printValue(args[0]);return nil};if name=="read"{line,ok:=readLine(loc);if !ok{return nil};return []any{line}};fail(loc,"Unhandled effect: "+name)}
  reply:=make(chan effectReply)
  event:=effectEvent{name:name,loc:loc,args:args,reply:reply,never:never,target:target,skip:skip}
  select{case m.effects.events<-event:case <-m.effects.cancel:panic(effectCancelled{})}
  select{case r:=<-reply:return r.values;case <-m.effects.cancel:panic(effectCancelled{})}
+}
+func(m *Machine) readEffect(loc string,target *EffectTarget) string {
+ result:=m.performRoute("read",nil,loc,false,target,0)
+ if len(result)==0{m.perform("exn",[]any{"EOF"},loc,true);fail(loc,"Non-returning effect returned")}
+ return result[0].(string)
 }
 func(m *Machine) handle(body func(*Machine) []any,handlers map[string]EffectHandler,loc string,labels ...*EffectLabel) []any {var label *EffectLabel;if len(labels)>0{label=labels[0]};return m.handleWith(body,handlers,loc,label,"",nil)}
 func(m *Machine) mask(body func(*Machine) []any,name string,target *EffectTarget,loc string) []any {return m.handleWith(body,nil,loc,nil,name,target)}

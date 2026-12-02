@@ -54,7 +54,7 @@ test('collector types include key effects and latent producer effects',()=>{
  assert.match(compile('f = fold (fromYield {print "hi"; yield 1}) 0 {+}').types.get('f'),/io/);
  const vm=new VM();
  assert.equal(vm.infer('count []'),'..s -> ..s int');
- assert.equal(vm.infer('count (fromYield {yield read})'),'..s -> ..s int / {io}');
+ assert.equal(vm.infer('count (fromYield {yield read})'),'..s -> ..s int / {exn, io}');
  assert.deepEqual(run('main = 100; count [{1}, {2}]; count []').stack,[100,2,0]);
  assert.deepEqual(run('main = count (fromYield {yield 1; 99; break})').stack,[99]);
  assert.deepEqual(run('main = sort [{x: 2}, {x: 1}]').stack[0].map(r=>r.fields.x),[1,2]);

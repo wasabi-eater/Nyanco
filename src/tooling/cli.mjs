@@ -52,7 +52,7 @@ async function repl() {
   const rl = createReplInterface({input:stdin,output:stdout});
   const color=Boolean(stdin.isTTY&&stdout.isTTY)&&!('NO_COLOR' in process.env)&&process.env.TERM!=='dumb';
   const lines = rl[Symbol.asyncIterator]();
-  const vm = new VM({input:async()=>{const line=await lines.next();return line.done?'':line.value;}}); let stack = [], block = null, continued = null;
+  const vm = new VM({input:async()=>{const line=await lines.next();return line.done?null:line.value;}}); let stack = [], block = null, continued = null;
   vm.definitions.moduleTokens=standardTokens;
   const install = async (source, file, module = false) => {
     const previous = vm.definitions;

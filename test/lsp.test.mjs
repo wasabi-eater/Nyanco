@@ -123,9 +123,9 @@ test('hover shows int for the standard count and its use inside main',()=>{
   const main=`main = read; chars; filter {_ == 'o'}; count; if (% 2 == 0) {"even"} {"odd"}; print`;
   const doc=service.update(uri,main,1);
   assert.deepEqual(doc.diagnostics,[]);
-  assert.equal(doc.program.types.get('main'),'..s -> ..s / {io}');
+  assert.equal(doc.program.types.get('main'),'..s -> ..s / {exn, io}');
   const hover=word=>service.request('textDocument/hover',{textDocument:{uri},position:{line:0,character:main.indexOf(word)}}).contents.value;
-  assert.match(hover('main'),/main : \.\.s -> \.\.s \/ \{io\}/);
+  assert.match(hover('main'),/main : \.\.s -> \.\.s \/ \{exn, io\}/);
   assert.match(hover('count').split('この項の型')[0],/-> \.\.s int/);
   assert.match(hover('count').split('この項の型')[1],/-> \.\.s int/);
   assert.match(hover('%').split('この項の型')[1],/% : int int -> int/);

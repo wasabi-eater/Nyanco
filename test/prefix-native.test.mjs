@@ -58,7 +58,7 @@ main =
     assert.doesNotMatch(source,/type Stack|\*Stack|\.push\(|\.pop\(/);writeFileSync(file,source);
     const built=spawnSync('go',['build','-o',exe,file],{encoding:'utf8',windowsHide:true,timeout:120000,env:{...process.env,CGO_ENABLED:'0',GOWORK:'off',GO111MODULE:'off'}});
     assert.equal(built.status,0,built.stderr);
-    const result=spawnSync(exe,[],{input:'日本語\r\nsecond\n',encoding:'utf8',windowsHide:true,timeout:15000});assert.equal(result.status,0,result.stderr);
+    const result=spawnSync(exe,[],{input:'日本語\r\nsecond\n\n',encoding:'utf8',windowsHide:true,timeout:15000});assert.equal(result.status,0,result.stderr);
     assert.equal(result.stdout,expected.join('\n')+'\n');
   }finally{rmSync(dir,{recursive:true,force:true});}
 });

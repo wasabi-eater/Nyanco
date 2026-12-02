@@ -45,7 +45,7 @@ test('group operations persist across incremental compilation',()=>{
  assert.throws(()=>compile(state,'<next>',q.definitions),/already used/);
 });
 test('read and put can both be handled without host IO',()=>{
- const p=compile(`main : -> [string] / {}
+ const p=compile(`main : -> [string] / {exn}
 main = [] -> mut logs;
   handle {put read; print 42} {read: {-> k; resume "input" k}, put: {-> s k; logs ! (:: s); resume k}}; logs`);
  const vm=new VM({...p,input:()=>{throw Error('host input');},output:()=>{throw Error('host output');}});
@@ -57,8 +57,8 @@ test('REPL read consumes the next input line, including buffered input',()=>{
  assert.equal(result.status,0,result.stderr);assert.doesNotMatch(result.stdout,/Error:/);assert.match(result.stdout,/\["hello"\]/);assert.match(result.stdout,/世界/);
 });
 test('synchronous CLI reads lines, CRLF, Unicode, and EOF',()=>{
- const result=spawnSync(process.execPath,['cli.mjs','--eval','read; read; read'],{input:'一\r\ntwo\n',encoding:'utf8',windowsHide:true,timeout:10000});
- assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'["一", "two", ""]');
+ const result=spawnSync(process.execPath,['cli.mjs','--eval','read; read; catch {read}'],{input:'一\r\ntwo\n',encoding:'utf8',windowsHide:true,timeout:10000});
+ assert.equal(result.status,0,result.stderr);assert.equal(result.stdout.trim(),'["一", "two", (Err "EOF")]');
 });
 
 test('generic handle wrappers preserve family parameters and partial handling',()=>{
@@ -69,10 +69,10 @@ main = 0 -> mut value; withHandlers {write 8; ask} ${handlers}`);
  assert.throws(()=>compile(state+`withHandlers = handle
 main = "bad" -> mut value; withHandlers {write 8; ask} ${handlers}`),/Cannot unify/);
 });
-test('annotations with an entire IO family require both handlers to prove purity',()=>{
- const prefix='work : -> string / {io}\nwork = read\n';
- assert.throws(()=>compile(prefix+'main : -> string / {}\nmain = handle {work} {read: {-> k; resume "x" k}}'),/Effect io is not allowed/);
- const p=compile(prefix+'main : -> string / {}\nmain = handle {work} {read: {-> k; resume "x" k}, put: {-> s k; resume k}}');
+test('annotations with an entire IO family require both IO handlers',()=>{
+ const prefix='work : -> string / {io, exn}\nwork = read\n';
+ assert.throws(()=>compile(prefix+'main : -> string / {exn}\nmain = handle {work} {read: {-> k; resume "x" k}}'),/Effect io is not allowed/);
+ const p=compile(prefix+'main : -> string / {}\nmain = handle {work} {read: {-> k; resume "x" k}, put: {-> s k; resume k}, exn: {-> message k; message}}');
  assert.deepEqual(new VM(p).evaluate('main'),['x']);
 });
 test('async VM input and REPL initializers share the same effect driver',async()=>{

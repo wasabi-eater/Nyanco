@@ -351,7 +351,7 @@ ${members.join('\n')}
     const placeholder = id('ioCall');
     const perform = `m.perform(Event{"${name}", ${at}, {${text ?? ''}}})`;
     ioCalls.set(placeholder,name === 'read'
-      ? ['inputLine()',`takeAs<std::string>(${perform}.at(0))`]
+      ? [`readInput(m,${at})`,`readEffect(m,${at})`]
       : [`outputLine(${text})`,perform]);
     return placeholder+'()';
   }
@@ -2186,6 +2186,10 @@ ${inner.lines.join('\n')}
         return stack;
       }
       const target = n.target ? `labelTarget(${get(n.target)}, ${at})` : 'nullptr';
+      if (operation.builtin && operation.group === 'io' && name === 'read') {
+        stack.push(ctx.value(`readEffect(m,${at},${target})`,'std::string'));
+        return stack;
+      }
       if (name === 'yield' && nativeLocals) {
         const item = streamRepresentation(inputs().at(-1));
         if (item !== 'Value') {

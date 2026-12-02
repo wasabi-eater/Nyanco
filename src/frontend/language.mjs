@@ -1269,7 +1269,7 @@ export class VM {
       let result=generator.next();
       while(!result.done){const request=result.value,value=this.hostEffect(request);
         if(value?.then)throw new LanguageError('Asynchronous input requires executeAsync',request.token);
-        result=generator.next(request.operation.name==='read'?[this.expect(value,'string',request.token)]:[]);
+        result=generator.next(request.operation.name==='read'&&value!=null?[this.expect(value,'string',request.token)]:[]);
       }
     } finally {generator.return();}
   }
@@ -1277,7 +1277,7 @@ export class VM {
     try {
       let result=generator.next();
       while(!result.done){const request=result.value,value=await this.hostEffect(request);
-        result=generator.next(request.operation.name==='read'?[this.expect(value,'string',request.token)]:[]);
+        result=generator.next(request.operation.name==='read'&&value!=null?[this.expect(value,'string',request.token)]:[]);
       }
     } finally {generator.return();}
   }
@@ -1775,6 +1775,10 @@ export class VM {
           let outputCount=op.outputCount;if(op.syntax.output[0]?.tag==='stack-row'&&info?.effect){outputCount=0;let out=typeIR.prune(info.effect.output);while(out.tag==='push'){outputCount++;out=typeIR.prune(out.rest);}}
           const returned=yield {operation:op,args,outputCount,token:t,...(t.target?{target:this.labelTarget(env.get(t.target),t)}:{})};
           if(op.never)throw new LanguageError('Non-returning effect returned',t);
+          if(op.builtin&&op.group==='io'&&op.name==='read'&&!returned.length){
+            yield {operation:ioEffects().get('exn'),args:['EOF'],token:t};
+            throw new LanguageError('Non-returning effect returned',t);
+          }
           stack.push(...returned);
         }
         else if (BUILTINS.has(t.value) && !this.definitions.methods?.get(t.value)?.collectionQuery && !this.definitions.methods?.get(t.value)?.collectionOperation) {
@@ -2022,7 +2026,14 @@ for(const name of ['range','..','..='])define(name,2,(vm,s,t)=>{
   const step=start<=end?1:-1,count=Math.abs(end-start)+(name==='..'?0:1);
   s.push(name==='range'?Array.from({length:count},(_,i)=>start+i*step):{kind:'range',start,end,inclusive:name==='..='});
 });
-define('read',0,function*(vm,s,t){const result=yield {operation:ioEffects().get('read'),args:[],token:t};s.push(result[0]);});
+define('read',0,function*(vm,s,t){
+  const result=yield {operation:ioEffects().get('read'),args:[],token:t};
+  if(!result.length){
+    yield {operation:ioEffects().get('exn'),args:['EOF'],token:t};
+    throw new LanguageError('Non-returning effect returned',t);
+  }
+  s.push(result[0]);
+});
 define('exn',1,function*(vm,s,t){yield {operation:ioEffects().get('exn'),args:[vm.expect(s.pop(),'string',t)],token:t};throw new LanguageError('Cannot resume a non-returning effect',t);});
 define('put',1,function*(vm,s,t){const value=vm.expect(s.pop(),'string',t);yield {operation:ioEffects().get('put'),args:[value],token:t};});
 define('print',1,function*(vm,s,t){const value=s.pop();yield {operation:ioEffects().get('put'),args:[typeof value==='string'?value:format(value)],token:t};});

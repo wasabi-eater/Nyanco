@@ -39,7 +39,7 @@ test('counting functions use int counters and propagate traversal effects',()=>{
   assert.deepEqual(run().output,expected);
   const vm=new VM();assert.match(vm.infer('counts'),/dict 'b int/);assert.doesNotMatch(vm.infer('counts'),/num|exn/);
   assert.doesNotMatch(vm.infer('counts [1,2,1]'),/exn| \/ /);
-  assert.match(vm.infer('counts (fromYield {yield read})'),/\{io\}/);
+  assert.match(vm.infer('counts (fromYield {yield read})'),/\{exn, io\}/);
   assert.throws(()=>compile('main = counts [{1}]'),/hash/);
   assert.throws(()=>compile('bad : [int] -> dict int float / {}\nbad = counts'),/Cannot unify/);
   assert.equal(vm.infer('countIf [] {drop; True}'),'..s -> ..s int');

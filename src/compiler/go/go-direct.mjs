@@ -357,6 +357,10 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
         values.push(ctx.value(`&ADT{${str(c.typeName)},${str(c.name)},[]any{${vs}}}`));
       } else if(definitions.effects?.has(n.value)) {
         const op=definitions.effects.get(n.value),args=op.syntax.input[0]?.tag==='stack-row'?values.splice(0):op.inputCount?values.splice(-op.inputCount):[];
+        if(op.builtin&&op.group==='io'&&n.value==='read'){
+          values.push(ctx.value(`m.readEffect(${at},${n.target?`labelTarget(${env}.read(${str(n.target)}),${at})`:"nil"})`));
+          continue;
+        }
         const result=`effect${next++}`;ctx.lines.push(`${result}:=m.performRoute(${str(n.value)},[]any{${args}},${at},${!!op.never},${n.target?`labelTarget(${env}.read(${str(n.target)}),${at})`:"nil"},0);_=${result}`);
         for(let i=0;i<(op.syntax.output[0]?.tag==='stack-row'?items(info.effect.output).length:op.outputCount);i++)values.push(ctx.value(`${result}[${i}]`));
       } else builtin(n,info,values,ctx,env,at);

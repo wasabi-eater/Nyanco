@@ -228,7 +228,7 @@ func unary(name string,value any,loc string) any {
 }
 
 var inputReader = bufio.NewReader(os.Stdin)
-func readLine(loc string) string {s,err:=inputReader.ReadString('\n');if err!=nil && err!=io.EOF{fail(loc,err.Error())};return strings.TrimSuffix(strings.TrimSuffix(s,"\n"),"\r")}
+func readLine(loc string) (string,bool) {s,err:=inputReader.ReadString('\n');if err!=nil && err!=io.EOF{fail(loc,err.Error())};if err==io.EOF&&len(s)==0{return "",false};return strings.TrimSuffix(strings.TrimSuffix(s,"\n"),"\r"),true}
 
 // Only called when affine flow proves the left vector has no live aliases.
 func vectorAppend(a,b any,concat bool,loc string) any {

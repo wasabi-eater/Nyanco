@@ -4,6 +4,7 @@ import {setVirtualFiles} from './runtime/browser-platform.mjs';
 
 export function execute(source, input, emit, files = {}) {
   const lines = input ? input.split(/\r?\n/) : [];
+  if(input?.endsWith('\n'))lines.pop();
   let cursor = 0, budget = 32000, events = 0;
   function write(kind, value) {
     if (budget <= 0 || ++events > 500) throw new Error('出力が上限に達しました');
@@ -17,7 +18,7 @@ export function execute(source, input, emit, files = {}) {
   for (const warning of program.warnings) write('warning',formatWarning(warning));
   const vm = new VM({
     ...program,
-    input: () => lines[cursor++] ?? '',
+    input: () => lines[cursor++] ?? null,
     output: line => write('output',line),
     warning: warning => write('warning',formatWarning(warning)),
     maxSteps: 50000,

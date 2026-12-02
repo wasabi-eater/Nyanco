@@ -31,7 +31,7 @@ test('standard loops and iterate support multiple state values and cancel in eit
  assert.doesNotMatch(compile('f = iterate {0} {when ($ > 2) {cancel}; + 1}').types.get('f'),/cancel/);
  assert.throws(()=>compile('main = iterate {0} {"bad"}'),/unify|stack/i);
  assert.match(vm.infer('repeatWith {read}'),/stream string.*io/);
- assert.equal(vm.infer('nth (repeatWith {read}) 0'),'..s -> ..s (option string) / {io}');
+ assert.equal(vm.infer('nth (repeatWith {read}) 0'),'..s -> ..s (option string) / {exn, io}');
  assert.throws(()=>vm.infer('repeatWith {1, 2}'),/stack|underflow/i);
  assert.throws(()=>vm.infer('repeatWith {drop; 1}'),/stack|underflow/i);
 });

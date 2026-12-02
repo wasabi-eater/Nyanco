@@ -1671,7 +1671,16 @@ function prepare(definitions,globalValues,initialized=false) {
   inference.definitions=definitions;
   inference.classes=activeClasses;
   inference.effects=ioEffects(definitions.effects);activeEffects=inference.effects;activeFamilies=effectFamilies(activeEffects);
-  for(const [name,op] of inference.effects){const params=new Map((op.rowParameters||[]).map(p=>[p,row()]));if(op.protected)for(const p of op.parameters||[])params.set(p,variable());if(op.grouped)for(const member of activeFamilies.get(op.group).operations)syntaxType(member.syntax,params);const type=syntaxType(op.syntax,params);type.effects=effects([{name:op.group||name,...(op.grouped?{operation:name}:{}),args:(op.parameters||[]).map(n=>params.get(n))}]);inference.functions.set(name,generalize(type));}
+  for(const [name,op] of inference.effects){
+    const params=new Map((op.rowParameters||[]).map(p=>[p,row()]));
+    if(op.protected)for(const p of op.parameters||[])params.set(p,variable());
+    if(op.grouped)for(const member of activeFamilies.get(op.group).operations)syntaxType(member.syntax,params);
+    const type=syntaxType(op.syntax,params);
+    const performed=[{name:op.group||name,...(op.grouped?{operation:name}:{}),args:(op.parameters||[]).map(n=>params.get(n))}];
+    if(op.builtin&&op.group==='io'&&name==='read')performed.push({name:'exn',args:[]});
+    type.effects=effects(performed);
+    inference.functions.set(name,generalize(type));
+  }
   for(const [name,m] of operators.methods) {
     if(m.specialEach){inference.functions.set(name,eachEffect());continue;}
     const associated=activeClasses.get(m.className).associated||[],parameters=[...classParameters(activeClasses.get(m.className)),...associated.map(a=>a.param)];
