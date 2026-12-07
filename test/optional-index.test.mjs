@@ -14,7 +14,7 @@ test('optional list access returns option, including invalid indices and empty l
  assert.deepEqual(run('{xs:[10,20]}.xs.?[0 + 1]'),[some(20)]);
 });
 test('option supports annotations, constructors, pattern matching and REPL values',()=>{
- const p=compile(`get : [int] int -> (option int)
+ const p=compile(`get : [int], int -> (option int)
 get xs i = xs.?[i]
 unwrapValue (Some x) = x
 unwrapValue None = -1

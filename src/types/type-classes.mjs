@@ -1,6 +1,6 @@
 import {classParameters,instanceHeads,relationKey,superConstraints,substitute,ancestorArguments,lookupInstance,builtinConversion,syntaxSource} from './class-relations.mjs';
 import {resolveInheritance} from './class-inheritance.mjs';
-import {classConstraint} from './class-syntax.mjs';
+import {classConstraint,splitConstraints} from './class-syntax.mjs';
 import {lowerName,instanceKey} from './type-names.mjs';
 import {typeSyntax} from './type-syntax.mjs';
 import {operatorSpecs,standardOperatorClasses,primitiveOperatorClass,operatorFallback,builtinInstance,installOperatorClasses} from './operator-classes.mjs';
@@ -36,11 +36,11 @@ export function expandClasses(groups,definitions,previous,builtins,globals) {
       const context=[];
       if(arrow>=0) {
         const text=header.slice(1,arrow).map(t=>t.value).join(' ');
-        for(const part of text.split(',')){const c=classConstraint(part,n=>classes.has(n)||standardOperatorClasses.has(n)||n==='show');if(!c)fail('Invalid instance constraint',first);context.push([c.name,...c.args]);}
+        for(const part of splitConstraints(text)){const c=classConstraint(part,n=>classes.has(n)||standardOperatorClasses.has(n)||n==='show');if(!c)fail('Invalid instance constraint',first);context.push([c.name,...c.args]);}
       }
       pending.push({head,context,body,token:first});continue;
     }
-    const superArrow=header.findIndex(t=>t.value==='=>'),superParts=superArrow<0?[]:header.slice(1,superArrow).map(t=>t.value).join(' ').split(',');
+    const superArrow=header.findIndex(t=>t.value==='=>'),superParts=superArrow<0?[]:splitConstraints(header.slice(1,superArrow).map(t=>t.value).join(' '));
     const own=header.slice(superArrow<0?1:superArrow+1,-1);name=lowerName(own[0]?.value);
     const classParams=own.slice(1).map(t=>t.value);arg=classParams[0];
     if(!/^[a-z][A-Za-z0-9_]*$/.test(name||'')||!classParams.length||new Set(classParams).size!==classParams.length||classParams.some(p=>!/^'[a-z][A-Za-z0-9_']*$/.test(p)))fail('Class requires a lowercase name and distinct type parameters',first);
@@ -62,7 +62,8 @@ export function expandClasses(groups,definitions,previous,builtins,globals) {
       const [method,colon]=part;
       if(method.kind!=='word' || (!/^[a-z][A-Za-z0-9_']*$/.test(method.value) && !operatorSpecs.has(method.value)) || colon?.value!==':' || part.length<3)fail('Class member requires method : input -> output',method);
       if(methods.has(method.value) || builtins.has(method.value) && !operatorSpecs.has(method.value) || definitions.has(method.value) || globals.has(method.value) || definitions.constructors.has(method.value))fail(`Method name already used: ${method.value}`,method);
-      const m={name:method.value,className:name,param:arg,params:classParams,...(method.value==='xor'?{specialBits:true}:{}),signature:part.slice(2).map((t,i,ts)=>ts[i+1]?.value===':'?t.value:(c.associated.find(a=>a.name===t.value)?.param||t.value)).join(' '),token:method};
+      const signatureTokens=part.slice(2);
+      const m={name:method.value,className:name,param:arg,params:classParams,...(method.value==='xor'?{specialBits:true}:{}),signature:signatureTokens.map((t,i,ts)=>ts[i+1]?.value===':'?t.value:(c.associated.find(a=>a.name===t.value)?.param||t.value)).join(' '),signatureTokens,token:method};
       c.methods.set(m.name,m);methods.set(m.name,m);
     }
     if(!c.methods.size&&!supers.length)fail('Class requires a method or superclass',first);
@@ -71,7 +72,7 @@ export function expandClasses(groups,definitions,previous,builtins,globals) {
       if(operators.length!==c.methods.size)fail('Operator classes cannot mix primitive operators and other methods',first);
       for(const m of operators) {
         m.signature=m.signature.replace(/\b(Num|Bool|String)\b/g,x=>lowerName(x));
-        const expected=`${arg} ${operatorSpecs.get(m.name).right||arg} -> ${operatorSpecs.get(m.name).result==="'a"?arg:operatorSpecs.get(m.name).result}${operatorSpecs.get(m.name).exn?' / {exn}':''}`;
+        const expected=`${arg}, ${operatorSpecs.get(m.name).right||arg} -> ${operatorSpecs.get(m.name).result==="'a"?arg:operatorSpecs.get(m.name).result}${operatorSpecs.get(m.name).exn?' / {exn}':''}`;
         if(m.signature.replace(/\s/g,'')!==expected.replace(/\s/g,''))fail(`Operator ${m.name} requires ${expected}`,m.token);
       }
       c.operatorClass=true;
@@ -103,14 +104,21 @@ export function expandClasses(groups,definitions,previous,builtins,globals) {
     if(!parser.done() || heads.length!==classParameters(c).length)fail('Instance requires '+classParameters(c).length+' complete type argument(s)',token);
     const head=heads[0],target=relationKey(heads);
     if(!target||heads.length===1&&head.tag==='param')fail('Instance head must be a data type, scalar or vector',token);
-    const params=new Set();
-    const visit=t=>{if(t?.tag==='param')params.add(t.name);else if(t && typeof t==='object')for(const v of Object.values(t)){if(Array.isArray(v))v.forEach(visit);else visit(v);}};heads.forEach(visit);
+    const params=new Set(),effectParams=new Set();
+    const visit=t=>{
+      if(t?.tag==='param')params.add(t.name);
+      else if(t && typeof t==='object'){
+        if(t.effectTail)effectParams.add(t.effectTail);
+        for(const v of Object.values(t)){if(Array.isArray(v))v.forEach(visit);else visit(v);}
+      }
+    };
+    heads.forEach(visit);
     for(let i=0;i<context.length;i++){
       const [cls,...tokens]=context[i],constraintClass=classes.get(cls);if(!constraintClass)fail('Unknown class: '+cls,token);
-      const parser=typeSyntax(tokens,definitions.dataTypes,params,m=>fail('Instance constraint: '+m,token)),args=parser.types();if(!parser.done())fail('Invalid instance constraint',token);
+      const parser=typeSyntax(tokens,definitions.dataTypes,params,m=>fail('Instance constraint: '+m,token)),args=parser.constraintArgs(cls);if(!parser.done())fail('Invalid instance constraint',token);
       const count=cls==='streem'?2:classParameters(constraintClass).length+(constraintClass.associated?.length||0);
-      if(args.length!==count&&!(args.length===classParameters(constraintClass).length&&count>args.length))fail('Invalid instance constraint arity: '+cls,token);
-      context[i]=[cls,...args];
+      if(args.length!==count&&args[2]?.tag!=='effect-row'&&!(args.length===classParameters(constraintClass).length&&count>args.length))fail('Invalid instance constraint arity: '+cls,token);
+      args.forEach(visit);context[i]=[cls,...args];
     }
     if(c.bitClass&&head.tag==='atom'&&['int','byte'].includes(head.name))fail('Built-in bits instance already exists',token);
     if(c.intoClass&&heads.every(t=>t.tag==='param'||t.tag==='atom'&&['int','float','byte','char'].includes(t.name)))fail('Built-in conversion instance already exists',token);
@@ -162,9 +170,10 @@ export function expandClasses(groups,definitions,previous,builtins,globals) {
         fail(`Missing instance method: ${method}`,token);
       }
       const used=new Set(m.signature?.match(/'[A-Za-z0-9_]+/g)||[]);let fresh=0;
-      const renamed=new Map([...params].map(p=>{let n;do{n=`'instance${fresh++}`;}while(used.has(n));used.add(n);return [p,n];}));
-      const sources=new Map(classParameters(c).map((p,i)=>[p,'( '+(heads.length===1?headTokens.map(t=>renamed.get(t)||t).join(' '):syntaxSource(substitute(heads[i],new Map([...renamed].map(([a,b])=>[a,{tag:'param',name:b}])))))+' )']));
-      const prefix=context.map(([cls,...ps])=>`${cls} ${ps.map(p=>syntaxSource(substitute(p,new Map([...renamed].map(([a,b])=>[a,{tag:'param',name:b}]))))).join(' ')}`).join(', ');
+      const renamed=new Map([...new Set([...params,...effectParams])].map(p=>{let n;do{n=`'instance${fresh++}`;}while(used.has(n));used.add(n);return [p,n];}));
+      const sourceOf=p=>syntaxSource(p).split(' ').map(t=>renamed.get(t)||t).join(' ');
+      const sources=new Map(classParameters(c).map((p,i)=>[p,'( '+(heads.length===1?headTokens.map(t=>renamed.get(t)||t).join(' '):sourceOf(heads[i]))+' )']));
+      const prefix=context.map(([cls,...ps])=>`${cls} ${ps.map(sourceOf).join(' ')}`).join(', ');
       const signature=m.specialEach?{each:instance}: (prefix?prefix+' => ':'')+m.signature.split(' ').map(t=>sources.has(t)?sources.get(t):instance.associatedSources.has(t)?'( '+instance.associatedSources.get(t).map(x=>renamed.get(x)||x).join(' ')+' )':t).join(' ');
       const hidden=instance.implementations.get(method);
       // compile() installs these specialized signatures after all bodies are parsed.

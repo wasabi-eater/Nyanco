@@ -43,7 +43,7 @@ test('missing instance diagnostics put class names before their type arguments',
   ['main = (Some 1).[0]','No instance: indexGet (option int)'],
   ['main = testBit 1.0 0','No instance: bits float'],
   ['main = toInt "bad"','No instance: into string int'],
-  ["f : 'a 'a -> 'a\nf = +",'Missing constraint: add '],
+  ["f : 'a, 'a -> 'a\nf = +",'Missing constraint: add '],
  ])assert.throws(()=>compile(source),error=>error.message.includes(message),message);
 });
 

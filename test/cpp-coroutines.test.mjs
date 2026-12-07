@@ -11,7 +11,7 @@ const compiler=process.platform==='win32'?'cl':'c++';
 const available=!spawnSync(compiler,[compiler==='cl'?'/h':'--version'],{stdio:'ignore',windowsHide:true}).error;
 const source=`effect ask : -> int
 effect tell : int ->
-effect forkPair : int -> int int
+effect forkPair : int -> int, int
 effect fail : string -> !
 data bag 'a = Bag ['a]
 instance streem (bag 'a) where

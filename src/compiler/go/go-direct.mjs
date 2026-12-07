@@ -11,7 +11,7 @@ import {ioEffects} from '../../runtime/builtin-effects.mjs';
 import {instanceKey} from '../../types/type-names.mjs';
 import {readFileSync} from 'node:fs';
 import {parseExpression} from '../../frontend/language.mjs';
-import {checkExpression,formatType,missingOperands,ownedBorrowMethod,StaticTypeError} from '../../types/types.mjs';
+import {checkExpression,formatType,formatTypeKey,missingOperands,ownedBorrowMethod,StaticTypeError} from '../../types/types.mjs';
 
 import {T,tuple,neverValues,StoppedEmission,items,effectParts,copyEnv,freshTypes} from '../native-types.mjs';
 
@@ -30,7 +30,7 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
   const args=n=>Array.from({length:n},(_,i)=>`a${i}`);
   const typedDispatch=[...definitions.methods?.values()||[]].some(m=>m.dispatchIndex<0&&!m.specialCast);
   const latent=effect=>typedDispatch?T.effectSnapshot(effect.effects):undefined;
-  const keyOf=(input,output,effect)=>formatType(T.quote(tuple(input),tuple(output),effect&&latent(effect)));
+  const keyOf=(input,output,effect)=>formatTypeKey(T.quote(tuple(input),tuple(output),effect&&latent(effect)));
   const finish=(ctx,values)=>ctx.lines.push(values.never?'panic("Non-returning computation returned")':`return ${values.join(',')}`);
   const failReturn=n=>n?`return ${Array(n).fill('nil').join(',')}`:'return';
   function context() {
@@ -60,7 +60,7 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
     return `${p.kind==='push-pattern'?'pushPattern':'listPattern'}(${fields})`;
   }
   function registerSite(node,env,body=node.body) {
-    const key=nodeID(node)+':'+[...env].map(([n,s])=>n+'='+(s.callable?'function:':'value:')+formatType(s.type)).join(';');
+    const key=nodeID(node)+':'+[...env].map(([n,s])=>n+'='+(s.callable?'function:':'value:')+formatTypeKey(s.type)).join(';');
     if(siteKeys.has(key))return siteKeys.get(key);
     if(sites.length>500)throw new Error('Native quotation specialization limit exceeded');
     const id=sites.length;sites.push({id,body,env:copyEnv(env),node});siteKeys.set(key,id);return id;
@@ -433,7 +433,7 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
     return ctx.value(`m.sliceVector(${args[0]},${name==='sliceTo'?'int64(0)':args[1]},${name==='sliceFrom'?'int64(0)':args.at(-1)},${name==='sliceFrom'},${at})`);
   }
   function comparisonFunction(type,order=false){
-    type=T.prune(type);const key=(order?'ord:':'eq:')+formatType(type);if(comparisonNames.has(key))return comparisonNames.get(key);
+    type=T.prune(type);const key=(order?'ord:':'eq:')+formatTypeKey(type);if(comparisonNames.has(key))return comparisonNames.get(key);
     const index=hashFunctions.length,name=`compareType${index}`,ret=order?'int':'bool';hashFunctions.push('');comparisonNames.set(key,name);
     const c=definitions.classes.get(order?'ord':'eq'),instance=c?.instances.get(instanceKey(type)),ctx=context();
     const custom=op=>{const target=instance?.implementations.get(op);if(!target)return null;const effect=T.instantiate(types.functions.get(target));T.unify(effect.input,T.stack(T.EMPTY,type,type));const spec=named(target,effect);return ctx.call(`m.${spec.fn}`,['a','b'],1)[0];};
@@ -464,7 +464,7 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
     hashFunctions[index]=`func ${name}(m *Machine,a,b any) ${ret} {${ctx.lines.join(';')}}`;return name;
   }
   function hashFunction(type){
-    type=T.prune(type);const key=formatType(type);if(hashNames.has(key))return hashNames.get(key);
+    type=T.prune(type);const key=formatTypeKey(type);if(hashNames.has(key))return hashNames.get(key);
     const name=`hashType${hashFunctions.length}`,index=hashFunctions.length;hashFunctions.push('');hashNames.set(key,name);
     const ctx=context(),target=definitions.classes.get('hash')?.instances.get(instanceKey(type))?.implementations.get('hash');
     if(target){const effect=T.instantiate(types.functions.get(target));T.unify(effect.input,T.stack(T.EMPTY,type));const spec=named(target,effect),result=ctx.call(`m.${spec.fn}`,['value'],1)[0];ctx.lines.push(`return hashAny(${result})`);}
@@ -485,7 +485,7 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
   }
   const hasher=type=>`func(key any)uint32{return ${hashFunction(type)}(m,key)}`;
   function showFunction(type){
-    type=T.prune(type);const key=formatType(type);if(showNames.has(key))return showNames.get(key);
+    type=T.prune(type);const key=formatTypeKey(type);if(showNames.has(key))return showNames.get(key);
     const index=hashFunctions.length,name=`showType${index}`;hashFunctions.push('');showNames.set(key,name);const ctx=context();
     const target=definitions.classes.get('show')?.instances.get(instanceKey(type))?.implementations.get('show');
     if(target){const effect=T.instantiate(types.functions.get(target));T.unify(effect.input,T.stack(T.EMPTY,type));const spec=named(target,effect),value=ctx.call(`m.${spec.fn}`,['value'],1)[0];ctx.lines.push(`return ${value}.(string)`);}

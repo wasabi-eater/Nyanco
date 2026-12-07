@@ -45,7 +45,7 @@ test('break rows must agree with ordinary exit and routed destinations',()=>{
  assert.throws(()=>new VM().evaluate('1; break'),/Unhandled effect: break/);
 });
 test('explicit stack-row annotations describe reusable loops',()=>{
- const p=compile("loop : ..'s {..'s -> ..'s / {break (..'s), cancel}} -> ..'s\nloop = while {True} _\nmain = 0; loop {+ 3; break}");assert.deepEqual(new VM(p).evaluate('main'),[3]);
+ const p=compile("loop : ..'s, {..'s -> ..'s / {break (..'s), cancel}} -> ..'s\nloop = while {True} _\nmain = 0; loop {+ 3; break}");assert.deepEqual(new VM(p).evaluate('main'),[3]);
 });
 test('native stack-row effects and both loop exits agree with VM',()=>{
  const {p,output}=run(source),dir=mkdtempSync(join(tmpdir(),'nyanco-row-break-'));try{const file=join(dir,'main.go'),exe=join(dir,'main.exe');writeFileSync(file,transpileGo(p));const build=spawnSync('go',['build','-o',exe,file],{encoding:'utf8',windowsHide:true,timeout:120000});assert.equal(build.status,0,build.stderr);const result=spawnSync(exe,[],{encoding:'utf8',windowsHide:true,timeout:15000});assert.equal(result.status,0,result.stderr);assert.equal(result.stdout,output.join('\n')+'\n');}finally{assert.equal(dirname(dir),tmpdir());assert.ok(dir.startsWith(join(tmpdir(),'nyanco-row-break-')));rmSync(dir,{recursive:true,force:true});}

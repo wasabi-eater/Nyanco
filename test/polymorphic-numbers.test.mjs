@@ -56,7 +56,7 @@ test('explicit num annotations keep literals polymorphic across calls',()=>{
  for(const name of ['one','numbers','localSum'])assert.doesNotMatch(p.types.get(name),/num|exn/);
  assert.doesNotMatch(p.types.get('floatSum'),/num|exn/);
  const vm=new VM(p);assert.match(vm.infer('sum'),/num/);assert.match(vm.infer('sum [1,2]'),/->.*int/);assert.match(vm.infer('sum [0.1,0.2,3]'),/->.*float/);
- assert.match(vm.infer('1'),/->.*int/);assert.equal(vm.infer('one'),'..s -> ..s int');
+ assert.match(vm.infer('1'),/->.*int/);assert.equal(vm.infer('one'),'-> int');
 });
 
 test('function definitions default unresolved literals before checking callers',()=>{
@@ -74,8 +74,8 @@ operator = +`);
   assert.match(p.types.get(name),/int/);
   assert.doesNotMatch(p.types.get(name),/num|exn/);
  }
- assert.equal(p.types.get('floatOne'),'..s -> ..s float');
- assert.equal(p.types.get('byteOne'),'..s -> ..s byte');
+ assert.equal(p.types.get('floatOne'),'-> float');
+ assert.equal(p.types.get('byteOne'),'-> byte');
  assert.match(p.types.get('operator'),/^add 'a =>/);
  const vm=new VM(p);
  assert.deepEqual(vm.evaluate('sum [1,2,3]'),[6]);
@@ -98,12 +98,12 @@ count = fold 0 {drop; + 1}
 sendCount = send (count [True])
 discardCount = handle {sendCount} {send: {-> x k; resume k}}`;
  const p=compile(definitions);
- assert.match(p.types.get('count'),/^streem .* -> \.\.s int/);
- assert.equal(p.types.get('sendCount'),'..s -> ..s / {send int}');
- assert.equal(p.types.get('discardCount'),'..s -> ..s');
+ assert.match(p.types.get('count'),/^streem .* -> int/);
+ assert.equal(p.types.get('sendCount'),'-> / {send int}');
+ assert.equal(p.types.get('discardCount'),'->');
  const annotated=compile(definitions+`\nchecked : -> / {io}
 checked = count [True]; print`);
- assert.equal(annotated.types.get('checked'),'..s -> ..s / {io}');
+ assert.equal(annotated.types.get('checked'),'-> / {io}');
 });
 
 test('user num literals use fromInt and preserve conversion exceptions',()=>{

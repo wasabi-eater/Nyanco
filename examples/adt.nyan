@@ -4,7 +4,7 @@ data option 'a = None | Some 'a
 
 data tree 'a = Leaf 'a | Node (tree 'a) (tree 'a)
 
-fromOption : 'a (option 'a) -> 'a
+fromOption : 'a, (option 'a) -> 'a
 
 fromOption fallback None =
   fallback

@@ -78,8 +78,8 @@ test('native strings and show match VM including typed dictionaries and custom c
 test('parseInt accepts only signed decimal integers within int64 range',()=>{
  for(const [text,n] of [['0',0],['+12',12],['-123',-123],[' \t42\r\n',42],['00012',12],['-0',0]])assert.equal(run(`main = parseInt ${JSON.stringify(text)}`).stack[0],n);
  for(const text of ['', ' ', '+', '1.0', '.5', '1e2', '12x', '0x10', '1_000', 'NaN', 'Infinity', '9223372036854775808', '-9223372036854775809', '\u00a01'])assert.throws(()=>run(`main = parseInt ${JSON.stringify(text)}`),/Invalid integer/);
- assert.match(compile('f = parseInt').types.get('f'),/string -> ..s int \/ \{exn\}/);
- assert.match(compile('f = parseFloat').types.get('f'),/string -> ..s float \/ \{exn\}/);
+ assert.match(compile('f = parseInt').types.get('f'),/string -> int \/ \{exn\}/);
+ assert.match(compile('f = parseFloat').types.get('f'),/string -> float \/ \{exn\}/);
  assert.throws(()=>compile('main = parseNum "1"'),/Unknown/);
  assert.throws(()=>compile('main = parseInt 1'),/unify/);
 });

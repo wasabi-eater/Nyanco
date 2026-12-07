@@ -14,7 +14,7 @@ export function typeText(t){
   if(t.tag==='quote')return `{${effectText(t)}}`;
   throw Error('Unknown type syntax '+t.tag);
 }
-function effectText(t){return `${t.input.map(typeText).join(' ')} -> ${t.never?'!':t.output.map(typeText).join(' ')}${t.effects?' / {'+t.effects.map(e=>[e.name,...e.args.map(typeText)].join(' ')).join(', ')+(t.effectTail?' | '+t.effectTail:'')+'}':''}`;}
+function effectText(t){return `${t.input.map(typeText).join(', ')} -> ${t.never?'!':t.output.map(typeText).join(', ')}${t.effects?' / {'+t.effects.map(e=>[e.name,...e.args.map(typeText)].join(' ')).join(', ')+(t.effectTail?' | '+t.effectTail:'')+'}':''}`;}
 export function signatureText(source,dataTypes){
   if(source.trim()==='!')return source;
   const parts=source.split('=>'),body=parts.at(-1),tokens=old.lex(body).map(t=>t.value),parser=typeSyntax(tokens,dataTypes,null,m=>{throw new old.StaticTypeError(m)});
@@ -69,7 +69,7 @@ export function programText(program){
   for(const c of d.classes.values()){
     if(c.standard)continue;
     const aliases=new Map((c.associated||[]).map(a=>[a.param,a.name]));
-    out.push(`class ${c.name} ${c.param} where\n`+[...(c.associated||[]).map(a=>'  type '+a.name),...[...c.methods.values()].map(m=>'  '+m.name+' : '+signatureText(m.signature,d.dataTypes).split(' ').map(t=>aliases.get(t)||t).join(' '))].join('\n'));
+    out.push(`class ${c.name} ${c.param} where\n`+[...(c.associated||[]).map(a=>'  type '+a.name),...[...c.methods.values()].map(m=>'  '+m.name+' : '+signatureText(m.signature,d.dataTypes).replace(/'[a-z][A-Za-z0-9_']*/g,t=>aliases.get(t)||t))].join('\n'));
   }
   const clauseText=(name,c)=>`${name}${c.patterns.length?' '+c.patterns.map(patternText).join(' '):''}${c.guard?' | '+sequenceText(c.guard):''} =\n  ${sequenceText(c.body).replaceAll('\n','\n  ')}`;
   for(const c of d.classes.values())for(const inst of c.instances.values()){

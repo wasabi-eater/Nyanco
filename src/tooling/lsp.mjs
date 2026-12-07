@@ -42,6 +42,7 @@ const signatureLens=(token,type,display)=>({
 
 function stackInlayHints(doc){
   const closes=new Map(),open=[],ends=new WeakMap(),lines=doc.text.split(/\r?\n/);
+  const errors=doc.diagnostics.filter(d=>d.severity===1).map(d=>d.range);
   const key=t=>`${t.line}:${t.col}`;
   for(const token of doc.tokens){
     if(['(','[','{'].includes(token.kind))open.push(token);
@@ -75,7 +76,8 @@ function stackInlayHints(doc){
     sequenceEnds.set(sequence,end);afterLines.set(end.line,type);
   }
   const display=doc.program?.modules?.display||String;
-  return [...afterLines].filter(([line,type])=>type&&line<lines.length).sort(([a],[b])=>a-b).map(([line,type])=>({
+  return [...afterLines].filter(([line,type])=>type&&line<lines.length&&
+    !errors.some(error=>error.start.line<=line&&line<=error.end.line)).sort(([a],[b])=>a-b).map(([line,type])=>({
     position:{line,character:lines[line].length},label:': '+display(type),kind:1,paddingLeft:true,
     tooltip:{kind:'markdown',value:'この行の実行後のstack（左が底、右がトップ）\n\n```nyanco\n'+display(type)+'\n```'}
   }));
@@ -89,6 +91,26 @@ function buildDocument(uri,text,overlays,checkTypes){
   return compile(text,uri,previous,{checkTypes});
 }
 
+function addDiagnostic(doc,error){
+  const token=error.token||{line:1,col:1,value:''};
+  const display=doc.program?.modules?.display||String;
+  const diagnostic={range:range(token),severity:1,source:'nyanco',message:display(error.message)};
+  const related=(error.related||[]).filter(item=>item.token?.file&&!item.token.file.startsWith('<')).map(item=>{
+    const file=item.token.file;
+    const uri=sameSource(file,doc.uri)?doc.uri:/^[a-z][\w+.-]+:/i.test(file)&&!/^[a-z]:/i.test(file)
+      ?file:pathToFileURL(resolve(file)).href;
+    return {location:{uri,range:range(item.token)},message:display(item.message)};
+  });
+  if(related.length)diagnostic.relatedInformation=related;
+  if(!token.file||sameSource(token.file,doc.uri)||token.file.startsWith('<')){
+    doc.diagnostics.push(diagnostic);
+    return;
+  }
+  const target=token.file.startsWith('file:')?token.file:pathToFileURL(resolve(token.file)).href;
+  if(!doc.externalDiagnostics.has(target))doc.externalDiagnostics.set(target,[]);
+  doc.externalDiagnostics.get(target).push(diagnostic);
+}
+
 // The server never instantiates a VM: even top-level initializers are only checked.
 export class LanguageService {
   constructor(){this.documents=new Map();this.standard=compile('','<lsp-builtins>');this.builtinTypes=new Map();}
@@ -98,21 +120,26 @@ export class LanguageService {
     try{doc.tokens=lex(text,uri);}catch{} // Incomplete syntax must not kill the editor session.
     const overlays=new Map([...this.documents].map(([u,d])=>[u,d.text]));
     const build=checkTypes=>buildDocument(uri,text,overlays,checkTypes);
-    try{
-      doc.program=build(true);
-      doc.diagnostics=(doc.program.warnings||[]).filter(w=>sameSource(w.file,uri)).map(w=>({range:range(w),severity:2,code:w.code,source:'nyanco',message:w.message}));
-    }catch(error){
-      const token=error.token||{line:1,col:1,value:''},diagnostic={range:range(token),severity:1,source:'nyanco',message:error.message};
-      if(token.file&&!sameSource(token.file,uri)&&!token.file.startsWith('<')){
-        const target=token.file.startsWith('file:')?token.file:pathToFileURL(resolve(token.file)).href;
-        doc.externalDiagnostics.set(target,[diagnostic]);
-      }else doc.diagnostics=[diagnostic];
-      try{doc.program=build(false);}catch{}
-    }
+    let failure;
+    try{doc.program=build(true);}
+    catch(error){failure=error;try{doc.program=build(false);}catch{}}
     doc.occurrences=new Map();
-    if(doc.program&&!doc.externalDiagnostics.size&&!doc.diagnostics.some(d=>d.severity===1)){
-      try{const source=[...doc.program.modules?.sources.keys()||[]].find(file=>sameSource(file,uri))||uri;doc.occurrences=occurrenceTypes(doc.program.definitions,source);}catch{}
+    let errors=failure?[failure]:[];
+    if(doc.program){
+      const source=[...doc.program.modules?.sources.keys()||[]].find(file=>sameSource(file,uri))||uri;
+      try{
+        const editor=failure?{}:null;
+        doc.occurrences=occurrenceTypes(doc.program.definitions,source,editor);
+        if(editor?.errors?.length)errors=editor.errors;
+        if(editor?.types){
+          const display=doc.program.modules?.display||String;
+          doc.program.types=new Map([...editor.types].map(([name,type])=>[name,display(type)]));
+        }
+      }catch{} // A failed trace must not hide the diagnostic from the checker.
+      doc.diagnostics=(doc.program.warnings||[]).filter(w=>sameSource(w.file,uri)).map(w=>({range:range(w),severity:2,code:w.code,source:'nyanco',message:w.message}));
     }
+    for(const error of errors)addDiagnostic(doc,error);
+    doc.diagnostics.sort((a,b)=>offsetCompare(a.range.start,b.range.start)||a.severity-b.severity);
     doc.inlayHints=stackInlayHints(doc);
     const display=doc.program?.modules?.display||String;
     for(const {token,type} of doc.occurrences.localSignatures||[]){
@@ -258,7 +285,7 @@ export function startServer(input=process.stdin,output=process.stdout,{exit=code
   function dispatch(message){
     const {id,method,params={}}=message,request=id!==undefined;
     if(method==='exit'){exit(shutdown?0:1);return;}
-    if(method==='initialize'&&!initialized){initialized=true;reply(id,{capabilities:{positionEncoding:'utf-16',textDocumentSync:{openClose:true,change:2},hoverProvider:true,completionProvider:{},definitionProvider:true,documentSymbolProvider:true,documentFormattingProvider:true,inlayHintProvider:true,codeLensProvider:{resolveProvider:false}},serverInfo:{name:'Nyanco Language Server',version:'0.84.0'}});return;}
+    if(method==='initialize'&&!initialized){initialized=true;reply(id,{capabilities:{positionEncoding:'utf-16',textDocumentSync:{openClose:true,change:2},hoverProvider:true,completionProvider:{},definitionProvider:true,documentSymbolProvider:true,documentFormattingProvider:true,inlayHintProvider:true,codeLensProvider:{resolveProvider:false}},serverInfo:{name:'Nyanco Language Server',version:'0.85.0'}});return;}
     if(!initialized){if(request)fail(id,-32002,'Server not initialized');return;}
     if(shutdown){if(request)fail(id,-32600,'Server has shut down');return;}
     if(method==='shutdown'){shutdown=true;reply(id,null);return;}

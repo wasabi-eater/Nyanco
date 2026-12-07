@@ -307,8 +307,12 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
         if([')',']','}'].includes(t.kind))depth--;
         i++;
       }
+      const next=tokens[i],last=tokens[i-1],explicitEnd=next?.value==='end';
+      // A separator before a dedent divides the case from the next command.
+      // Keep it in the outer scope so juxtaposition cannot reorder the two.
+      if(!explicitEnd && next && [';',';;'].includes(last?.kind) && tokenLine(next)>tokenLine(last) && next.col<indent) i--;
       const block=tokens.slice(start,i);
-      if(tokens[i]?.value==='end')i++;
+      if(explicitEnd)i++;
       const starts=[];depth=0;let branchThen=false;const inner=[];
       block.forEach((t,j)=>{
         if(!depth) {
@@ -357,7 +361,10 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
         return [below];
       }
       if(isLabel) {
-        if(tokens[i]?.kind==='{'){const opener=tokens[i++];return [{...t,kind:'quote',labelName:t.value.slice(1),body:scope('}',opener,{parents:[context,...context.parents||[]]})}];}
+        if(tokens[i]?.kind==='{'){
+          const opener=tokens[i++],body=scope('}',opener,{parents:[context,...context.parents||[]]});
+          return [{...t,kind:'quote',labelName:t.value.slice(1),body,closingToken:tokens[i-1]}];
+        }
         return [{...t,kind:'label',name:t.value.slice(1),body:expression()}];
       }
       if(t.kind==='word' && t.value==='&') {
@@ -454,7 +461,8 @@ function parseTokens(tokens, inherited = null, constructors = new Map()) {
       }
       if (['(', '[', '{'].includes(t.kind)) {
         const body = scope({ '(': ')', '[': ']', '{': '}' }[t.kind], t, t.kind!=='{'?context:{parents:[context,...context.parents||[]]});
-        return [{ ...t, kind: { '(': 'scope', '[': 'list', '{': 'quote' }[t.kind], body }];
+        return [{ ...t, kind: { '(': 'scope', '[': 'list', '{': 'quote' }[t.kind], body,
+          ...(t.kind==='{'?{closingToken:tokens[i-1]}:{}) }];
       }
       if (t.kind === 'word' && /^(?:_+|\$+)\d*$/.test(t.value)) return [slot(t)];
       if (isOperator(t)) throw new LanguageError('Unexpected binary operator', t);
@@ -1053,7 +1061,7 @@ export function compile(source, file = '<input>', previous = new Map(), { checkT
   const tokens = recordShorthands(sourceTokens || previous.moduleTokens?.(source,file) || lex(source, file)), groups = [];
   groups.push(...declarationGroups(tokens));
   for(const group of groups)if(['pub','open'].includes(group[0]?.value)){const modifier=group.shift();if(!group.length)throw new LanguageError('Visibility requires a declaration',modifier);group[0]={...group[0],declarationCol:modifier.col,visibility:modifier.value};}
-  const definitions = new Map(previous), local = new Set(), signatures = new Map();
+  const definitions = new Map(previous), local = new Set(), signatures = new Map(), signatureTokens=new Map();
   definitions.moduleTokens=previous.moduleTokens;definitions.moduleEffects=moduleEffects;definitions.moduleDisplay=previous.moduleDisplay;definitions.modulePublicNames=previous.modulePublicNames;
   definitions.publicFunctions=new Map(previous.publicFunctions);
   for(const group of groups)if(['pub','open'].includes(group[0]?.visibility)&&!['data','type','class','instance','effect'].includes(group[0]?.value))definitions.publicFunctions.set(group[0].value,group[0]);
@@ -1089,7 +1097,8 @@ export function compile(source, file = '<input>', previous = new Map(), { checkT
       const opName=member[0];
       if(member[1]?.value!==':'||!opName||!/^[a-z][A-Za-z0-9_']*$/.test(opName.value))throw new LanguageError('Effect operation requires name : signature',opName||token);
       if(definitions.effects.has(opName.value)||definitions.has(opName.value)||BUILTINS.has(opName.value)||definitions.constructors.has(opName.value)||globals.has(opName.value)||families.has(opName.value))throw new LanguageError(`Effect operation name already used: ${opName.value}`,opName);
-      const parser=typeSyntax(member.slice(2).map(t=>t.value),definitions.dataTypes,new Set(parameters),m=>{throw new LanguageError(m,opName);});
+      const signatureTokens=member.slice(2);
+      const parser=typeSyntax(signatureTokens.map(t=>t.value),definitions.dataTypes,new Set(parameters),(m,at)=>{throw new LanguageError(m,at||opName);},signatureTokens);
       const syntax=parser.effect();
       if(syntax.input.some(t=>t.tag==='borrow-input'||t.tag==='adt'&&t.name==='mutref'))
         throw new LanguageError('An effect cannot take a mutable reference',opName);
@@ -1122,7 +1131,11 @@ export function compile(source, file = '<input>', previous = new Map(), { checkT
     if (outer.some(t => t.kind === 'word' && ['->','->>','<-','<<-'].includes(t.value)) && !headerTokens.some(t => t.kind === 'word' && (t.value === '=' || t.value === ':'))) {
       definitions.initializers.push(...parseTokens(group,null,definitions.constructors)); continue;
     }
-    if (second?.kind === 'word' && second.value === ':') { signatures.set(first.value, group.slice(2).map(t => t.value).join(' ')); continue; }
+    if (second?.kind === 'word' && second.value === ':') {
+      signatures.set(first.value, group.slice(2).map(t => t.value).join(' '));
+      signatureTokens.set(first.value,group.slice(2));
+      continue;
+    }
     const separators=[];let nesting=0;
     group.forEach((t,i)=>{
       if(!nesting && t.kind==='word' && ['|','='].includes(t.value))separators.push(i);
@@ -1160,7 +1173,10 @@ export function compile(source, file = '<input>', previous = new Map(), { checkT
   for(const c of definitions.classes.values())for(const inst of c.instances.values())for(const [n,s] of inst.signatures||[])signatures.set(n,s);
   for (const name of signatures.keys()) if (!definitions.has(name)) throw new LanguageError(`Signature without definition: ${name}`);
   for (const [name,signature] of signatures) {
-    const clauses = [...definitions.get(name)]; clauses.signature = signature; definitions.set(name,clauses);
+    const clauses = [...definitions.get(name)];
+    clauses.signature = signature;
+    clauses.signatureTokens = signatureTokens.get(name);
+    definitions.set(name,clauses);
   }
   for(const name of local)if(definitions.publicFunctions.has(name))definitions.publicFunctions.set(name,definitions.get(name)[0].token);
   for(const clauses of definitions.values())for(const clause of clauses){resolveLabels(clause.body);if(clause.guard)resolveLabels(clause.guard);}

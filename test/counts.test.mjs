@@ -42,10 +42,10 @@ test('counting functions use int counters and propagate traversal effects',()=>{
   assert.match(vm.infer('counts (fromYield {yield read})'),/\{exn, io\}/);
   assert.throws(()=>compile('main = counts [{1}]'),/hash/);
   assert.throws(()=>compile('bad : [int] -> dict int float / {}\nbad = counts'),/Cannot unify/);
-  assert.equal(vm.infer('countIf [] {drop; True}'),'..s -> ..s int');
-  assert.equal(vm.infer('countsBy [] {drop; "key"}'),'..s -> ..s (dict string int)');
-  assert.equal(vm.infer('countIf [1] {print; True}'),'..s -> ..s int / {io}');
-  assert.equal(vm.infer('countsBy [1] {print; "key"}'),'..s -> ..s (dict string int) / {io}');
+  assert.equal(vm.infer('countIf [] {drop; True}'),'-> int');
+  assert.equal(vm.infer('countsBy [] {drop; "key"}'),'-> (dict string int)');
+  assert.equal(vm.infer('countIf [1] {print; True}'),'-> int / {io}');
+  assert.equal(vm.infer('countsBy [1] {print; "key"}'),'-> (dict string int) / {io}');
   assert.throws(()=>vm.infer('countsBy [1] {drop; {nop}}'),/hash/);
   vm.evaluate('map [1,1,2] {nop} -> saved');assert.equal(format(vm.evaluate('counts saved')[0]),'[1: 2, 2: 1]');assert.equal(format(vm.evaluate('counts saved')[0]),'[1: 2, 2: 1]');
 });

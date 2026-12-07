@@ -37,7 +37,7 @@ export function builtinInstance(c,t) {
   return !!(c.name==='eq'&&t.tag==='continuation'||(c.hashClass||c.name==='eq'||c.name==='ord')&&(t.tag==='atom'&&(c.name==='ord'?['int','float','byte','char','string','bool','range']:['int','float','byte','char','string','bool','range']).includes(t.name)||['list','tuple','tuple-tail','tuple-end','record','record-row','record-empty'].includes(t.tag)||t.tag==='adt'&&(['option','result','dict'].includes(t.name)||t.name==='set'&&c.name!=='ord'))||c.showClass||c.bitClass&&t.tag==='atom'&&['int','byte'].includes(t.name)||operatorFallback(c,t)||c.castClass&&['int','float','byte','char'].includes(t.name)||c.numClass&&numeric||c.indexClass&&(t.tag==='adt'&&t.name==='dict'||t.tag==='list'||t.tag==='atom'&&t.name==='string')||c.name==='streem'&&(t.tag==='adt'&&['dict','deque','heap','set'].includes(t.name)||t.tag==='list'||t.tag==='stream'||t.tag==='atom'&&t.name==='range'));
 }
 export function primitiveOperatorClass(name,ops,token) {
-  const param="'a",methods=new Map(ops.map(op=>[op,{name:op,className:name,param,signature:`'a ${operatorSpecs.get(op).right||"'a"} -> ${operatorSpecs.get(op).result}${operatorSpecs.get(op).exn?' / {exn}':''}`,token,inputCount:2,dispatchIndex:0,...(op==='xor'?{specialBits:true}:{})}]));
+  const param="'a",methods=new Map(ops.map(op=>[op,{name:op,className:name,param,signature:`'a , ${operatorSpecs.get(op).right||"'a"} -> ${operatorSpecs.get(op).result}${operatorSpecs.get(op).exn?' / {exn}':''}`,token,inputCount:2,dispatchIndex:0,...(op==='xor'?{specialBits:true}:{})}]));
   return {name,param,methods,instances:new Map(),token,operatorClass:true,...(name==='ord'?{supers:['eq']}: {})};
 }
 
@@ -48,7 +48,7 @@ export function installOperatorClasses(classes,methods) {
     classes.set(name,c);for(const [op,m] of c.methods)if(!methods.has(op))methods.set(op,m);
   }
   if(!classes.has('bits')){
-    const methodsForBits=new Map(['testBit','setBit','clearBit'].map(name=>[name,{name,className:'bits',param:"'a",signature:`'a int -> ${name==='testBit'?'bool':"'a"} / {exn}`,specialBits:true}]));
+    const methodsForBits=new Map(['testBit','setBit','clearBit'].map(name=>[name,{name,className:'bits',param:"'a",signature:`'a , int -> ${name==='testBit'?'bool':"'a"} / {exn}`,specialBits:true}]));
     classes.set('bits',{name:'bits',param:"'a",methods:methodsForBits,instances:new Map(),standard:true,bitClass:true});for(const [name,m] of methodsForBits)methods.set(name,m);
   }
   if(!classes.has('into')){
@@ -64,14 +64,14 @@ export function installOperatorClasses(classes,methods) {
   }
   if(!classes.has('slice')) {
     const param="'c", members=new Map(['sliceBetween','sliceFrom','sliceTo'].map(name=>[name,{
-      name,className:'slice',param,signature:name==='sliceBetween'?"'c int int -> 'c / {exn}":"'c int -> 'c / {exn}",
+      name,className:'slice',param,signature:name==='sliceBetween'?"'c , int , int -> 'c / {exn}":"'c , int -> 'c / {exn}",
       inputCount:name==='sliceBetween'?3:2,dispatchIndex:0,specialSlice:true,
     }]));
     classes.set('slice',{name:'slice',param,methods:members,instances:new Map(),standard:true,sliceClass:true});
     for(const [name,method] of members)methods.set(name,method);
   }
   if(!classes.has('num'))classes.set('num',{name:'num',param:"'a",methods:new Map(),instances:new Map(),associated:[],standard:true,numClass:true,supers:['add','sub','mul','div','mod','pow','toInt','toFloat','toByte','toChar','fromInt','fromFloat','fromByte']});
-  for(const [name,signature] of [['length',"'c -> int"],['isEmpty',"'c -> bool"],['in',"'member 'c -> bool"]]) {
+  for(const [name,signature] of [['length',"'c -> int"],['isEmpty',"'c -> bool"],['in',"'member , 'c -> bool"]]) {
     if(classes.has(name))continue;
     const param="'c", membership=name==='in';
     const associated=membership?[{name:'item',owner:name,param:"'member"}]:[];
@@ -79,7 +79,7 @@ export function installOperatorClasses(classes,methods) {
     classes.set(name,{name,param,associated,methods:new Map([[name,m]]),instances:new Map(),standard:true,collectionQuery:true});
     methods.set(name,m);
   }
-  for(const [name,signature] of [['push',"& 'c 'item ->"],['pop',"& 'c -> ( option 'item )"],['peek',"'c -> ( option 'item )"]]){
+  for(const [name,signature] of [['push',"& 'c , 'item ->"],['pop',"& 'c -> ( option 'item )"],['peek',"'c -> ( option 'item )"]]){
     if(classes.has(name))continue;
     const param="'c",associated=[{name:'item',owner:name,param:"'item"}];
     const m={name,className:name,param,signature,inputCount:name==='push'?2:1,dispatchIndex:0,collectionOperation:true,borrowedReceiver:name!=='peek'};
@@ -88,10 +88,10 @@ export function installOperatorClasses(classes,methods) {
   }
   for(const [name,method] of [['indexGet','at'],['indexSet','setAt']])if(!classes.has(name)){
     const associated=[{name:'key',owner:name,param:"'indexKey"},{name:'item',owner:name,param:"'indexItem"}],param="'c";
-    const m={name:method,className:name,param,signature:method==='at'?"'c 'indexKey -> 'indexItem / {exn}":"& 'c 'indexKey 'indexItem -> / {exn}",inputCount:method==='at'?2:3,dispatchIndex:0,specialIndex:true,borrowedReceiver:method==='setAt'};
+    const m={name:method,className:name,param,signature:method==='at'?"'c , 'indexKey -> 'indexItem / {exn}":"& 'c , 'indexKey , 'indexItem -> / {exn}",inputCount:method==='at'?2:3,dispatchIndex:0,specialIndex:true,borrowedReceiver:method==='setAt'};
     const members=new Map([[method,m]]);
     if(name==='indexSet')for(const name of ['updateAt','tryUpdateAt']){
-      members.set(name,{...m,name,indexUpdate:true,signature:"& 'c 'indexKey { 'indexItem -> 'indexItem / { | 'e } } -> / { exn | 'e }"});
+      members.set(name,{...m,name,indexUpdate:true,signature:"& 'c , 'indexKey , { 'indexItem -> 'indexItem / { | 'e } } -> / { exn | 'e }"});
     }
     classes.set(name,{name,param,associated,methods:members,instances:new Map(),standard:true,indexClass:true});
     for(const [name,method] of members)methods.set(name,method);

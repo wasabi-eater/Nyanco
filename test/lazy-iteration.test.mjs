@@ -42,16 +42,38 @@ test('consumer exceptions abort producers without executing the rest or replayin
  assert.deepEqual(result.output,[]);assert.deepEqual(result.stack,[]);
 });
 test('delayed effects remain in stream types and propagate through generic wrappers',()=>{
- const p=compile(`build : -> (stream int {-> / {io}}) / {}
+ const p=compile(`build : -> stream int {io} / {}
 build = smap [1,2] {dup; print}
 collect xs = toList xs
 main = collect build`);
  assert.match(p.types.get('build'),/stream int.*io/);assert.match(p.types.get('main'),/\/ \{io\}$/);
  assert.throws(()=>compile('bad : -> [int] / {}\nbad = toList (smap [1] {dup; print})'),/Effect io is not allowed/);
- assert.throws(()=>compile('bad : -> (stream int {-> / {}})\nbad = smap [1] {dup; print}'),/Effect io is not allowed/);
+ assert.throws(()=>compile('bad : -> stream int {}\nbad = smap [1] {dup; print}'),/Effect io is not allowed/);
  assert.throws(()=>compile('wrap = fromYield\nmain = toList (wrap {yield 1; yield "bad"})'),/Cannot unify/);
  assert.throws(()=>compile('main = fromYield {drop; yield 1}'),/underflow|Stack shape/);
  assert.throws(()=>compile('main = sfilter [1] {+ 1}'),/Cannot unify/);
+});
+test('stream type annotations distinguish inferred, empty and polymorphic effect rows',()=>{
+ const {types}=compile(`lines : -> stream string
+lines = fromYield {yield read; yield read}
+pure : -> stream int {}
+pure = repeat 1
+collect : stream 'a {| 'e} -> ['a] / {| 'e}
+collect = toList
+result = collect lines
+nested : -> stream (stream int {}) {io}
+nested = repeat (repeat 1)
+legacy : -> stream int { -> / {io} }
+legacy = repeat 1
+grouped : (stream int), {| 'r}, {int -> int} -> int
+grouped xs r q = 0`);
+ assert.match(types.get('lines'),/stream string \{exn, io\}/);
+ assert.match(types.get('pure'),/stream int \{\}/);
+ assert.match(types.get('collect'),/stream 'a \{\| 'e\}.*\/ \{ \| 'e\}/);
+ assert.match(types.get('result'),/\[string\] \/ \{exn, io\}/);
+ assert.match(types.get('nested'),/stream \(stream int \{\}\) \{io\}/);
+ assert.match(types.get('legacy'),/stream int \{io\}/);
+ assert.match(types.get('grouped'),/\{ \| 'r\}.*int -> .*int/);
 });
 test('REPL streams retain types and effects across evaluations',()=>{
  const vm=new VM(),s=vm.evaluate('smap [1,2] {+ 1}');

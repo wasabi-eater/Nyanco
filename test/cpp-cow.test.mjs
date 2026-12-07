@@ -287,7 +287,7 @@ main =
 });
 
 test('parallel and borrowed vector updates reuse unique storage',{skip:!available},()=>{
- const program=compile(`appendBorrowed : &[int] int ->
+ const program=compile(`appendBorrowed : &[int], int ->
 appendBorrowed r item = r.* ! vpush item
 main =
     mut v <- [1,2,3]

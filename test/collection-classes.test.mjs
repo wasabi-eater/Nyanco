@@ -32,7 +32,7 @@ instance eq residue where
     (/=) (Residue a) (Residue b) = a % 10 /= b % 10
 size : std.classes.length 'a => 'a -> int
 size = std.classes.length
-has : std.classes.in 'c 'a => 'a 'c -> bool
+has : std.classes.in 'c 'a => 'a, 'c -> bool
 has = std.classes.in
 main =
     print (size (Bag [0, 1])); print (isEmpty (Bag []))

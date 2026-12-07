@@ -89,7 +89,7 @@ test('prefix effects, effect-row annotations and multiple handler results',()=>{
 effect ask: -> int
 emit : int -> / {yield int}
 emit = yield
-main : -> int string / {io}
+main : -> int, string / {io}
 main = handle {emit 1; ask; "done"} {yield: {-> x k; print x; resume k}, ask: {-> k; resume 42 k}}`,{output:x=>output.push(x)});
   assert.deepEqual(v.evaluate('main'),[42,'done']);assert.deepEqual(output,['1']);
   assert.match(v.infer('yield 1'),/\{yield int\}/);

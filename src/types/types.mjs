@@ -8,7 +8,7 @@ import {combinationNames} from '../runtime/combinatorics.mjs';
 import {transforms,streamTransforms,countTransform,predicateTransform,callbackTransform} from '../runtime/iteration.mjs';
 import {withOption,isStandardOption} from '../runtime/builtin-option.mjs';
 import {ioEffects,effectFamilies} from '../runtime/builtin-effects.mjs';
-import {classConstraint} from './class-syntax.mjs';
+import {classConstraint,splitConstraints} from './class-syntax.mjs';
 import {lowerName,instanceKey} from './type-names.mjs';
 import {operatorFallback,operatorSpecs,builtinInstance,collectionQueryType,collectionOperationTarget,installOperatorClasses} from './operator-classes.mjs';
 // Hindley–Milner-style value and stack-row inference. No program code is run.
@@ -20,6 +20,50 @@ export class StaticTypeError extends Error {
     this.name = 'StaticTypeError';
     this.token = token;
   }
+}
+class UnavailableType extends StaticTypeError {}
+class StackShapeError extends StaticTypeError {
+  constructor(message,token,{kind,related=[]}={}) {
+    super(message,token);
+    this.kind=kind;
+    this.related=related;
+  }
+}
+
+const quotationSources=new WeakMap();
+const valueCount=count=>`${count} ${count===1?'value':'values'}`;
+function stackText(type) {
+  if(prune(type).tag==='empty')return 'empty';
+  // Render on a copy without defaulting types in the inference graph.
+  const copy=instantiate({type,vars:free(type)},false,null,false);
+  try{return formatType(copy,{showConstraints:false,defaultNumbers:false,showDefaultIntegers:true});}
+  catch(error){
+    if(!(error instanceof StaticTypeError))throw error;
+    return 'unresolved';
+  }
+}
+const sourceName=token=>token?.sourceName||token?.derivedFrom?.value||token?.value;
+const noKnownStackValues=t=>t.tag==='empty'||t.tag==='rigid'&&t.sort==='row';
+
+function requireStackDepth(current,count,token,expected=null) {
+  const tail=stackTail(current);
+  if(tail.tag!=='empty'&&tail.tag!=='rigid')return;
+  const available=stackItems(current).length;
+  if(available>=count)return;
+  const name=sourceName(token),operation=name?`\`${name}\` needs`:'This operation needs';
+  const types=expected?` Required input [${stackText(expected)}].`:'';
+  const supplied=tail.tag==='rigid'
+    ?`only ${available} above the stack row that must be preserved`
+    :`${available}`;
+  throw new StackShapeError(`Stack underflow: ${operation} ${valueCount(count)}, but the stack has ${supplied} [${stackText(current)}].${types}`,token,{kind:'input'});
+}
+
+function resultToken(nodes,fallback) {
+  const node=nodes.findLast(n=>n.kind!=='capture');
+  if(!node)return fallback;
+  if(node.kind==='scope')return resultToken(node.body,node);
+  if(node.kind==='application')return resultToken(node.body.slice(0,1),node);
+  return node;
 }
 let nextId = 0;
 let activeClasses=new Map();
@@ -45,7 +89,13 @@ let checkingUniversalHandler=false;
 function requireConstraint(name,args,token) {
   const c=activeClasses.get(name);if(!c)throw new StaticTypeError(`Unknown class: ${name}`,token);
   if(classParameters(c).length>1){if(args.length===classParameters(c).length&&c.associated?.length)args=[...args,...c.associated.map(()=>variable())];return requireRelation(c,args,token);}
-  if(name==='streem'){if(args.length!==1 && args.length!==2)throw new StaticTypeError('Invalid streem constraint arity',token);return requireIterable(args[0],args[1]||variable(),token);}
+  if(name==='streem'){
+    if(args.length<1 || args.length>3 || args.length===3&&sortOf(prune(args[2]))!=='effect-row')throw new StaticTypeError('Invalid streem constraint arity',token);
+    const traversal=args[2];
+    const latent=traversal?effects([],[{row:traversal}]):variable('effect-row');
+    requireIterable(args[0],args[1]||variable(),token,latent,traversal?[traversal]:[]);
+    return latent;
+  }
   if(c.associated?.length){
     if(args.length===1)args=[...args,...c.associated.map(()=>variable())];
     if(args.length!==1+c.associated.length)throw new StaticTypeError(`Invalid class constraint arity: ${name}`,token);
@@ -54,7 +104,12 @@ function requireConstraint(name,args,token) {
   if(args.length!==1)throw new StaticTypeError(`Invalid class constraint arity: ${name}`,token);
   return requireClass(name,args[0],token);
 }
-function applyContext(context,parameters,token){for(const [name,...params] of context)requireConstraint(name,params.map(p=>typeof p==='string'?(parameters.get(p)||atom(p)):syntaxType(p,parameters)),token);}
+function applyContext(context,parameters,token,traversals=null){
+  for(const [name,...params] of context){
+    const evidence=requireConstraint(name,params.map(p=>typeof p==='string'?(parameters.get(p)||atom(p)):syntaxType(p,parameters)),token);
+    if(traversals&&name==='streem')traversals.push({row:evidence});
+  }
+}
 function argumentVariables(args){const out=new Set(),seen=new Set();function visit(t){t=prune(t);if(seen.has(t))return;seen.add(t);if(t.tag==='var'||t.tag==='rigid')out.add(t);else children(t).forEach(visit);}args.forEach(visit);return [...out];}
 function sameType(a,b){a=prune(a);b=prune(b);if(a===b)return true;if(['var','rigid'].includes(a.tag)||['var','rigid'].includes(b.tag)||a.tag!==b.tag||a.name!==b.name)return false;const aa=children(a),bb=children(b);return aa.length===bb.length&&aa.every((t,i)=>sameType(t,bb[i]));}
 function inheritedConstraints(c,args,seen=new Set()){
@@ -156,22 +211,49 @@ function requireClass(name,type,token) {
   if(!builtinInstance(c,type))throw new StaticTypeError(`No instance: ${name} ${formatType(type)}`,token);
 }
 
-function requireIterable(container,item,token,latent=null) {
+function requireIterable(container,item,token,latent=null,bounds=[]) {
   container=visibleAlias(container,token);if(container.numericLiterals){unify(container,INT,token);container=prune(container);}
-  if(latent){if(container.tag==='var'||container.tag==='rigid'){if(container.eachEffects)mergeEffects(latent,container.eachEffects,token);else container.eachEffects=latent;}else mergeEffects(latent,container.tag==='stream'?container.effects:effects(),token);}
-  if(container.tag==='stream'){unify(container.item,item,token);return;}
+ if(latent){
+  if(container.tag==='var'||container.tag==='rigid'){
+   if(container.tag==='rigid'&&bounds.length)checkTraversalEffects(container.eachEffects||{...variable('effect-row'),tag:'rigid'},latent,bounds,token);
+   else{
+    if(bounds.length)container.eachEffectBounds=[...new Set([...container.eachEffectBounds||[],...bounds])];
+    if(container.eachEffects)mergeEffects(latent,container.eachEffects,token);else container.eachEffects=latent;
+   }
+  }
+ }
+ const finish=actual=>{if(latent)checkTraversalEffects(actual,latent,bounds,token);};
+ if(container.tag==='stream'){unify(container.item,item,token);return finish(container.effects);}
   if(['var','rigid'].includes(container.tag))for(const fact of constraintFacts(container,'streem'))if(fact.name==='streem'&&sameType(fact.args[0],container)&&fact.args[1]){unify(item,fact.args[1],token);return;}
   if(container.tag==='var') {if(container.eachItem)unify(container.eachItem,item,token);else container.eachItem=item;return;}
   if(container.tag==='rigid') {if(!container.eachItem)throw new StaticTypeError('Missing streem constraint',token);unify(container.eachItem,item,token);return;}
-  if(container.tag==='list'){unify(container.item,item,token);return;}
-  if(container.tag==='adt'&&['deque','heap','set'].includes(container.name)){unify(container.args[0],item,token);return;}
-  if(container.tag==='adt'&&container.name==='dict'){unify(item,tuple(container.args),token);return;}
-  if(container.tag==='atom' && container.name==='range'){unify(item,INT,token);return;}
+ if(container.tag==='list'){unify(container.item,item,token);return finish(effects());}
+ if(container.tag==='adt'&&['deque','heap','set'].includes(container.name)){unify(container.args[0],item,token);return finish(effects());}
+ if(container.tag==='adt'&&container.name==='dict'){unify(item,tuple(container.args),token);return finish(effects());}
+ if(container.tag==='atom' && container.name==='range'){unify(item,INT,token);return finish(effects());}
   const instance=activeClasses.get('streem')?.instances.get(instanceKey(container));
   if(!instance)throw new StaticTypeError(`No instance: streem ${formatType(container)}`,token);
   const parameters=new Map();unify(container,syntaxType(instance.head,parameters),token);
   unify(item,syntaxType(instance.item,parameters),token);
-  applyContext(instance.context,parameters,token);
+ const traversals=latent?[]:null;
+ applyContext(instance.context,parameters,token,traversals);
+ if(traversals)finish(effects([],traversals));
+}
+function checkTraversalEffects(actual,latent,bounds,token){
+ if(!bounds.length)return mergeEffects(latent,actual,token);
+ if(pendingTraversalRows?.length){
+  const used=effectView(actual);
+  if(pendingTraversalRows.some(({tail})=>used.tails.has(prune(tail)))){
+   (deferredTraversals??=[]).push({actual,latent,bounds,token});
+   return;
+  }
+ }
+ for(const bound of bounds)checkEffectsAllowed(actual,bound,token,true);
+ // The annotation supplies the outward row, while the actual traversal
+ // supplies borrow and handler evidence for the operations it performs.
+ const row=prune(latent),observed=prune(actual);
+ if(row.tag==='effects'&&row!==observed&&(observed.tag!=='effects'||observed.entries.length||observed.dependencies.length||observed.accesses?.size))
+   row.dependencies.push({row:actual,safetyOnly:true});
 }
 function requireHandlers(handlers,answer,token,residual=null) {
   handlers=prune(handlers);
@@ -220,10 +302,15 @@ function eachEffect(instance) {
   // lowering must not mistake that shared type row for untouched values.
   const s=row();s.keepNativePrefix=true;
   const parameters=new Map(),container=instance?syntaxType(instance.head,parameters):variable(),item=instance?syntaxType(instance.item,parameters):variable();
-  if(instance)applyContext(instance.context,parameters,instance.token);
-  else requireIterable(container,item);
-  const latent=variable('effect-row');requireIterable(container,item,null,latent);
-  const callback=quote(push(s,item),s),combined=effects([],[{row:callback.effects},{row:latent}]);return generalize(quote(stack(s,container,callback),s,instance?combined:effects([],[{row:combined,exclude:['cancel','break'],loop:true,breakOutput:s}])));
+  const latent=variable('effect-row');requireIterable(container,item,instance?.token,latent);
+  const callback=quote(push(s,item),s),combined=effects([],[{row:callback.effects},{row:latent}]);
+  const type=quote(stack(s,container,callback),s,instance?combined:effects([],[{row:combined,exclude:['cancel','break'],loop:true,breakOutput:s}]));
+  if(instance){
+    callback.effects.explicitEffect=true;
+    for(const tail of effectView(latent).tails)tail.explicitEffect=true;
+    type.effectBound=combined;
+  }
+  return generalize(type);
 }
 
 const variable = (sort = 'value') => ({ tag: 'var', sort, id: nextId++ });
@@ -354,7 +441,11 @@ function effectView(t, excluded=[], seen=new Map(), result={entries:[],tails:new
       for(const owner of inner.accesses)result.accesses.add(owner);
       const entries=inner.entries.map(e=>{const matches=(e.operation||e.name)===d.mask || !e.operation&&activeEffects.get(d.mask)?.group===e.name;return matches&&!e.target?{...e,...(d.target?{target:d.target}:{skip:(e.skip||0)+1})}:e;});
       effectView(effects(entries),excluded,seen,result);for(const tail of inner.tails)result.tails.add(tail);
-    } else {const names=[...d.exclude||[],...fields?.keys()||[]];effectView(d.row,names.length?[{names,label:d.label},...excluded]:excluded,seen,result);}
+    } else {
+      const names=[...d.exclude||[],...fields?.keys()||[]],start=result.entries.length;
+      effectView(d.row,names.length?[{names,label:d.label},...excluded]:excluded,seen,result);
+      if(d.sourceToken)for(let i=start;i<result.entries.length;i++)result.entries[i].sourceToken=d.sourceToken;
+    }
   }
   return result;
 }
@@ -394,33 +485,74 @@ function mergeEffects(a,b,token) {
 function effectChildren(t) {
   return t.tag==='effects' ? [...t.entries.flatMap(e=>e.args),...t.dependencies.flatMap(d=>[...(d.row?[d.row]:[]),...(d.handlers?[d.handlers]:[]),...(d.body?[d.body]:[]),...(d.yieldItem?[d.yieldItem]:[]),...(d.breakOutput?[d.breakOutput]:[]),...(d.borrowType?[d.borrowType]:[]),...(d.literalType?[d.literalType]:[])])] : [];
 }
+let unifying=false,pendingTraversalRows=null,deferredTraversals=null;
+function inferTraversalTail(tail,entries,rows,token){
+  if(unifying)(pendingTraversalRows??=[]).push({tail,entries,rows,token});
+  else mergeEffects(tail,effects(entries,rows.map(row=>({row}))),token);
+}
+function finishTraversalRows(){
+  // One stack unification can match several arguments with the same tail.
+  // Gather their residual effects before closing that tail.
+  while(pendingTraversalRows?.length||deferredTraversals?.length){
+    if(!pendingTraversalRows?.length){
+      const checks=deferredTraversals;deferredTraversals=null;
+      for(const {actual,latent,bounds,token} of checks)checkTraversalEffects(actual,latent,bounds,token);
+      continue;
+    }
+    const requests=pendingTraversalRows;pendingTraversalRows=null;
+    const byTail=new Map();
+    for(const {tail,entries,rows,token} of requests){
+      const root=prune(tail),result=byTail.get(root)||{entries:[],rows:new Set(),token};
+      result.entries.push(...entries);
+      for(const row of rows)if(prune(row)!==root)result.rows.add(row);
+      byTail.set(root,result);
+    }
+    for(const [tail,{entries,rows,token}] of byTail){
+      const residual=effects(entries,[...rows].map(row=>({row})));
+      if(prune(tail).tag==='var')mergeEffects(tail,residual,token);
+      else checkEffectsAllowed(residual,tail,token,true);
+    }
+  }
+}
+function checkEffectsAllowed(actual,bound,token,inferTail=false) {
+  const allowed=effectView(bound),used=effectView(actual),extra=[];
+  const flexible=[...allowed.tails].filter(t=>t.tag==='var');
+  const residual=[...used.tails].filter(t=>!allowed.tails.has(t));
+  if(residual.some(t=>t.tag==='rigid')&&!flexible.length)throw new StaticTypeError('Universally quantified effect row is not allowed by annotation',token);
+  if(used.tails.size && !allowed.tails.size)throw new StaticTypeError('Open effect row cannot satisfy a closed effect annotation',token);
+  for(const e of used.entries) {
+    const at=e.sourceToken||token;
+    const candidates=allowed.entries.filter(x=>x.name===e.name && x.target===e.target && (x.skip||0)===(e.skip||0));
+    if(!candidates.length && flexible.length){extra.push(e);continue;}
+    if(!candidates.length)throw new StaticTypeError(`Effect ${e.name} is not allowed by annotation`,at);
+    const candidate=candidates.length===1?candidates[0]:candidates.find(c=>{
+      const vars=new Set([...e.args,...c.args].flatMap(t=>[...free(t)])),replacements=new Map([...vars].map(v=>[v,variable(v.sort)]));
+      try{e.args.forEach((a,i)=>unify(clone(a,replacements),clone(c.args[i],replacements),token));return true;}catch(error){if(error instanceof StaticTypeError)return false;throw error;}
+    });
+    if(!candidate)throw new StaticTypeError(`Effect arguments for ${e.name} are not allowed by annotation`,at);
+    e.args.forEach((a,i)=>unify(a,candidate.args[i],token));
+  }
+  if(inferTail){
+    const tail=flexible.find(t=>!used.tails.has(t));
+    if(tail)inferTraversalTail(tail,extra,residual,token);
+    else if(residual.length&&!flexible.length)throw new StaticTypeError('Traversal effect row is not allowed by annotation',token);
+  }
+}
 function checkEffectPromises(actual,expected,token,seen=new Set()) {
   actual=prune(actual);expected=prune(expected);
   if(seen.has(actual))return;seen.add(actual);
-  if(actual.tag==='quote' && expected.tag==='quote'){unify(actual.input,expected.input,token);if(!isBottom(actual.output)&&!isBottom(expected.output))unify(actual.output,expected.output,token);}
-  if(expected.effectBound && actual.effects) {
-    const allowed=effectView(expected.effectBound),used=effectView(actual.effects);
-    if([...used.tails].some(t=>t.tag==='rigid'&&!allowed.tails.has(t))&&![...allowed.tails].some(t=>t.tag==='var'))throw new StaticTypeError('Universally quantified effect row is not allowed by annotation',token);
-    if(used.tails.size && !allowed.tails.size)throw new StaticTypeError('Open effect row cannot satisfy a closed effect annotation',token);
-    for(const e of used.entries) {
-      const candidates=allowed.entries.filter(x=>x.name===e.name && x.target===e.target && (x.skip||0)===(e.skip||0));
-      if(!candidates.length && [...allowed.tails].some(t=>t.tag==='var'))continue;
-      if(!candidates.length)throw new StaticTypeError(`Effect ${e.name} is not allowed by annotation`,token);
-      const candidate=candidates.length===1?candidates[0]:candidates.find(c=>{
-        const vars=new Set([...e.args,...c.args].flatMap(t=>[...free(t)])),replacements=new Map([...vars].map(v=>[v,variable(v.sort)]));
-        try{e.args.forEach((a,i)=>unify(clone(a,replacements),clone(c.args[i],replacements),token));return true;}catch(error){if(error instanceof StaticTypeError)return false;throw error;}
-      });
-      if(!candidate)throw new StaticTypeError(`Effect arguments for ${e.name} are not allowed by annotation`,token);
-      e.args.forEach((a,i)=>unify(a,candidate.args[i],token));
-    }
+  if(actual.tag==='quote' && expected.tag==='quote'){
+    unifyQuotationStack(actual,expected,'input',token);
+    if(!isBottom(actual.output)&&!isBottom(expected.output))unifyQuotationStack(actual,expected,'output',token);
   }
+  if(expected.effectBound && actual.effects)checkEffectsAllowed(actual.effects,expected.effectBound,token);
   if(actual.tag!==expected.tag)return;
   const aa=children(actual),bb=children(expected);
   if(aa.length===bb.length)aa.forEach((x,i)=>checkEffectPromises(x,bb[i],token,seen));
 }
 function free(t, found = new Set(), seen=new Set()) {
   t = prune(t);if(seen.has(t))return found;seen.add(t);
-  if (t.tag === 'var') {if(!found.has(t)){found.add(t);if(t.relations)for(const r of t.relations)for(const x of r.args)free(x,found,seen);if(t.associated)for(const ts of t.associated.values())for(const x of ts)free(x,found,seen);if(t.eachItem)free(t.eachItem,found,seen);if(t.eachEffects)free(t.eachEffects,found,seen);if(t.handlerAnswer)free(t.handlerAnswer,found,seen);if(t.handlerResidual)free(t.handlerResidual,found,seen);}}
+  if (t.tag === 'var') {if(!found.has(t)){found.add(t);if(t.relations)for(const r of t.relations)for(const x of r.args)free(x,found,seen);if(t.associated)for(const ts of t.associated.values())for(const x of ts)free(x,found,seen);if(t.eachItem)free(t.eachItem,found,seen);if(t.eachEffects)free(t.eachEffects,found,seen);for(const bound of t.eachEffectBounds||[])free(bound,found,seen);if(t.handlerAnswer)free(t.handlerAnswer,found,seen);if(t.handlerResidual)free(t.handlerResidual,found,seen);}}
   else for (const child of [...children(t),...t.borrowCaptures||[],...[...t.borrowFields?.values()||[]].flat(),...effectChildren(t),...(t.effects?[t.effects]:[]),...(t.dispatchType?[t.dispatchType]:[]),...(t.dispatchTypes||[])]) free(child, found,seen);
   return found;
 }
@@ -441,7 +573,71 @@ function weakEffects(t,seen=new Set()) {
   for(const child of [...children(t),...effectChildren(t),...(t.effects?[t.effects]:[])])weakEffects(child,seen);
 }
 function occurs(v,t,seen=new Set()){t=prune(t);if(v===t)return true;if(seen.has(t))return false;seen.add(t);return children(t).some(x=>occurs(v,x,seen));}
-function unify(a, b, token) {
+function unifyQuotationStack(left,right,side,token) {
+  try{unify(left[side],right[side],token);}
+  catch(error){
+    if(!(error instanceof StackShapeError)||error.kind)throw error;
+    let actual=left,expected=right;
+    let source=quotationSources.get(actual);
+    if(!source){[actual,expected]=[expected,actual];source=quotationSources.get(actual);}
+    if(!source)throw error;
+
+    const produced=stackItems(actual[side]).length,required=stackItems(expected[side]).length;
+    const exact=stackTail(actual[side])===stackTail(expected[side]);
+    const last=resultToken(source.body);
+    const caller=sourceName(token);
+    const role=caller?`The block used by \`${caller}\``:'This block';
+    const related=token?[{token,message:'This call determines the required stack for the block.'}]:[];
+    let message,at;
+    if(side==='output'){
+      const closing=source.closingToken;
+      at=closing&&closing.endCol>closing.col?closing:last||source;
+      if(exact&&produced<required) {
+        const where=last?.kind==='bind'?'after the binding':'before the end of the block';
+        message=`Stack underflow: ${role} must leave ${valueCount(required)} on the stack, but it leaves ${produced}. Add an expression that leaves ${valueCount(required-produced)} ${where}.`;
+      } else if(exact&&produced!==required) {
+        message=`Stack shape mismatch: ${role} must leave ${valueCount(required)} on the stack, but it leaves ${produced}.`;
+      } else message=`Stack shape mismatch: ${role} returns a different stack than expected.`;
+      if(last?.kind==='bind') {
+        const bindings=last.names.join(', ');
+        const end=last.patterns.at(-1)||last;
+        related.push({token:{...last,endLine:end.endLine,endCol:end.endCol},
+          message:`This binding${bindings?' of '+bindings:''} takes ${valueCount(last.patterns.length)} off the stack.`});
+      } else if(last&&last!==at)related.push({token:last,message:'This is the last term evaluated in the block.'});
+    } else {
+      at=source;
+      message=stackTail(expected[side]).tag==='empty'&&produced>required
+        ?`Stack underflow: ${role} needs ${exact?'':'at least '}${valueCount(produced)} on entry, but the caller supplies ${required}.`
+        :`Stack shape mismatch: ${role} expects a different stack on entry.`;
+    }
+    message+=` Expected stack [${stackText(expected[side])}]. Block stack [${stackText(actual[side])}].`;
+    throw new StackShapeError(message,at,{kind:'quotation',related});
+  }
+}
+
+function checkReturnStack(actual,expected,at,annotation) {
+  try{unify(actual,expected,at);}
+  catch(error){
+    if(!(error instanceof StackShapeError)||error.kind)throw error;
+    const available=stackItems(actual).length,required=stackItems(expected).length;
+    const message=available!==required&&stackTail(actual)===stackTail(expected)
+      ?`The annotation requires ${valueCount(required)} on return, but the body leaves ${available}.`
+      :'The function body returns a different stack than declared.';
+    const related=annotation?[{token:annotation,message:'This annotation specifies the required return stack.'}]:[];
+    throw new StackShapeError(`Stack shape mismatch: ${message} Declared stack [${stackText(expected)}]. Body stack [${stackText(actual)}].`,at,{kind:'return',related});
+  }
+}
+function unify(a,b,token) {
+  if(unifying)return unifyTypes(a,b,token);
+  unifying=true;
+  try{
+    unifyTypes(a,b,token);
+    finishTraversalRows();
+  }finally{
+    pendingTraversalRows=null;deferredTraversals=null;unifying=false;
+  }
+}
+function unifyTypes(a, b, token) {
   a = prune(a); b = prune(b);
   if(!(a.tag==='adt'&&b.tag==='adt'&&a.name===b.name)){
     for(const [alias,other] of [[a,b],[b,a]])if(alias.tag==='adt'&&activeDataTypes.get(alias.name)?.aliasSyntax&&['quote','record','tuple','list','stream','adt'].includes(other.tag))alias.borrowCaptures=[...new Set([...alias.borrowCaptures||[],other])];
@@ -460,7 +656,11 @@ function unify(a, b, token) {
   if(a.sort==='effect-row'||b.sort==='effect-row'||a.tag==='effects'||b.tag==='effects')return mergeEffects(a,b,token);
   if (a.tag === 'var') {
     if (sortOf(a) !== sortOf(b)) throw new StaticTypeError('Value/stack kind mismatch', token);
-    if (occurs(a,b)) throw new StaticTypeError('Infinite type or changing stack shape (loop/recursive stack effect)', token);
+    if (occurs(a,b)) {
+      if(b.tag==='push'&&stackTail(b)===a)
+        throw new StackShapeError('Stack shape mismatch: this block changes the height of a stack that must keep the same shape.',token);
+      throw new StaticTypeError('Infinite type or changing stack shape (loop/recursive stack effect)',token);
+    }
     if(a.numericLiterals){
       if(b.tag==='var'&&(b.eachItem||b.associated)){unify(a,INT,token);unify(b,INT,token);return;}
       if(b.tag==='var')b.numericLiterals=[...new Set([...b.numericLiterals||[],...a.numericLiterals])];
@@ -471,7 +671,7 @@ function unify(a, b, token) {
     for(const c of a.classes||[])requireClass(c,b,token);
     if(a.handlerAnswer)requireHandlers(b,a.handlerAnswer,token,a.handlerResidual);
     if(a.associated)for(const [name,items] of a.associated)requireConstraint(name,[b,...items],token);
-    if(a.eachItem)requireIterable(b,a.eachItem,token,a.eachEffects);
+    if(a.eachItem)requireIterable(b,a.eachItem,token,a.eachEffects,a.eachEffectBounds);
     if(a.sort==='record-row')lacks(b,a.lacks||[],token);
     if(a.keepNativePrefix)keepNativePrefix(b);
     a.link = isBottom(b)?{tag:'bottom',flexible:true}:b;
@@ -489,13 +689,21 @@ function unify(a, b, token) {
     throw new StaticTypeError('Cannot resume a non-returning effect',token);
   if(a.tag==='tuple' && b.tag==='tuple' || ['tuple-tail','tuple-end'].includes(a.tag) && ['tuple-tail','tuple-end'].includes(b.tag))return unifyTuples(a,b,token);
   if(['record-row','record-empty'].includes(a.tag) && ['record-row','record-empty'].includes(b.tag))return unifyRecords(a,b,token);
-  if ((a.tag==='empty' && b.tag==='push') || (a.tag==='push' && b.tag==='empty'))
-    throw new StaticTypeError('Stack shape mismatch / underflow: empty stack cannot supply a value',token);
+  if ((noKnownStackValues(a)&&b.tag==='push') || (a.tag==='push'&&noKnownStackValues(b))) {
+    const [available,required]=noKnownStackValues(a)?[a,b]:[b,a];
+    const remaining=available.tag==='empty'?'no values remain':'only the stack row that must be preserved remains';
+    throw new StackShapeError(`Stack underflow: ${remaining}, but the other stack requires ${valueCount(stackItems(required).length)} [${stackText(required)}].`,token);
+  }
   if (a.tag !== b.tag || (['atom','adt'].includes(a.tag) && a.name !== b.name) || (a.tag==='adt' && a.args.length!==b.args.length) || a.tag === 'rigid')
     throw new StaticTypeError(`Cannot unify ${formatType(a)} with ${formatType(b)}`, token);
   if(!checkingUniversalHandler && ['quote','continuation','stream'].includes(a.tag) && a.tag===b.tag){mergeEffects(a.effects??=variable('effect-row'),b.effects??=variable('effect-row'),token);}
   if(a.tag==='record'&&b.tag==='record'){a.moduleID??=b.moduleID;b.moduleID??=a.moduleID;}
   if(a.tag==='quote' && b.tag==='quote'){const captured=[...new Set([...(a.captures||[]),...(b.captures||[])])];if(captured.length){a.captures=captured;b.captures=captured;}}
+  if(a.tag==='quote'&&b.tag==='quote'){
+    unifyQuotationStack(a,b,'input',token);
+    unifyQuotationStack(a,b,'output',token);
+    return;
+  }
   const aa=children(a), bb=children(b);
   aa.forEach((child,i)=>unify(child,bb[i],token));
 }
@@ -532,6 +740,7 @@ function clone(t, replacements) {
   if(t.tag==='adt'){const result=adt(t.name,[]);replacements.set(t,result);result.args=t.args.map(a=>clone(a,replacements));Object.assign(result,cloneBorrow(t,replacements));return result;}
   if(['quote','continuation'].includes(t.tag)) {
     const result={tag:t.tag};replacements.set(t,result);
+    if(quotationSources.has(t))quotationSources.set(result,quotationSources.get(t));
     const input=clone(t.input,replacements),output=clone(t.output,replacements);Object.assign(result,quote(input,output),{tag:t.tag});
     result.effects=clone(t.effects||effects(),replacements);if(t.effectBound)result.effectBound=clone(t.effectBound,replacements);
     if(t.bottomBase){let source=prune(t.input),target=prune(input),base=prune(t.bottomBase);while(source!==base && source.tag==='push' && target.tag==='push'){source=prune(source.rest);target=prune(target.rest);}if(source===base)result.bottomBase=target;}
@@ -569,7 +778,7 @@ function instantiate(scheme, rigid = false, bindings = null, preserveWeak = true
   const top=prune(scheme.type),fixedRows=new Set(top.tag==='quote'?[stackTail(top.input),stackTail(top.output)]:[]);
   const vars=new Set([...scheme.vars].map(prune).filter(v=>v.tag==='var'));
   const replacements=new Map([...vars].map(v=>[v, {...(rigid && (v.sort!=='effect-row'||v.explicitEffect) && (v.sort!=='row'||fixedRows.has(v)) ? {tag:'rigid',sort:v.sort,id:nextId++} : variable(v.sort)),...(v.explicitEffect?{explicitEffect:true}:{}),...(v.numericLiterals?{numericLiterals:[...v.numericLiterals]}:{}),...(v.keepNativePrefix?{keepNativePrefix:true}:{}),...(v.lacks?{lacks:new Set(v.lacks)}:{}),...(v.classes?{classes:new Set(v.classes)}:{})}]));
-  for(const [v,fresh] of replacements){if(v.relations)fresh.relations=v.relations.map(r=>({...r,args:r.args.map(t=>clone(t,replacements))}));if(v.associated)fresh.associated=new Map([...v.associated].map(([n,ts])=>[n,ts.map(t=>clone(t,replacements))]));if(v.eachItem)fresh.eachItem=clone(v.eachItem,replacements);if(v.eachEffects)fresh.eachEffects=clone(v.eachEffects,replacements);if(v.handlerAnswer)fresh.handlerAnswer=clone(v.handlerAnswer,replacements);if(v.handlerResidual)fresh.handlerResidual=clone(v.handlerResidual,replacements);}
+  for(const [v,fresh] of replacements){if(v.relations)fresh.relations=v.relations.map(r=>({...r,args:r.args.map(t=>clone(t,replacements))}));if(v.associated)fresh.associated=new Map([...v.associated].map(([n,ts])=>[n,ts.map(t=>clone(t,replacements))]));if(v.eachItem)fresh.eachItem=clone(v.eachItem,replacements);if(v.eachEffects)fresh.eachEffects=clone(v.eachEffects,replacements);if(v.eachEffectBounds)fresh.eachEffectBounds=v.eachEffectBounds.map(t=>clone(t,replacements));if(v.handlerAnswer)fresh.handlerAnswer=clone(v.handlerAnswer,replacements);if(v.handlerResidual)fresh.handlerResidual=clone(v.handlerResidual,replacements);}
   replacements.preserveWeak=preserveWeak;
   if(bindings)for(const [v,fresh] of replacements)bindings.set(v,fresh);
   return clone(scheme.type,replacements);
@@ -580,11 +789,12 @@ function envFree(env) {
   return result;
 }
 
-export function formatType(type,{names=null,variableNames=new Map(),showConstraints=true,defaultNumbers=true}={}) {
+export function formatType(type,{names=null,variableNames=new Map(),showConstraints=true,defaultNumbers=true,showDefaultIntegers=false,showStackRows=false,hideStackTail=false}={}) {
   if(defaultNumbers)defaultNumericLiterals(free(type));
+  const freeVariables=free(type);
   // Show effects removed from every use of an open input row. Keep these
   // optional effects out of the inference graph, so a pure callback still fits.
-  const acceptedEffects=new WeakMap(),visitedTypes=new Set();
+  const acceptedEffects=new WeakMap(),visibleEffectRows=new WeakMap(),visitedTypes=new Set();
   const sameArgs=(entry,other)=>other && entry.args.length===other.args.length &&
     entry.args.every((arg,i)=>sameType(arg,other.args[i]));
   const intersection=(a,b)=>new Map([...a].filter(([op,entry])=>sameArgs(entry,b?.get(op))));
@@ -666,10 +876,32 @@ export function formatType(type,{names=null,variableNames=new Map(),showConstrai
     for(const child of children(t))inspect(child);
   }
   inspect(type);
+  const rowUses=new Map(),visits=new Map();
+  function countRows(type) {
+    const t=prune(type);
+    // More than two occurrences already require an explicit row name.
+    const count=visits.get(t)||0;
+    if(count===3)return;
+    visits.set(t,count+1);
+    if((t.tag==='var'||t.tag==='rigid')&&t.sort==='row')rowUses.set(t,count+1);
+    for(const child of children(t))countRows(child);
+    if(t.effects)for(const effect of visibleEffects(t).entries)for(const arg of effect.args)countRows(arg);
+  }
+  if(!showStackRows){
+    countRows(type);
+    if(showConstraints)for(const v of freeVariables){
+      for(const constraint of v.relations||[])for(const arg of constraint.args)countRows(arg);
+      for(const args of v.associated?.values()||[])for(const arg of args)countRows(arg);
+      if(v.eachItem)countRows(v.eachItem);
+      for(const row of v.eachEffectBounds||v.eachEffects&&[v.eachEffects]||[])
+        for(const entry of effectView(row).entries)for(const arg of entry.args)countRows(arg);
+      if(v.handlerAnswer)countRows(v.handlerAnswer);
+    }
+  }
   const values=new Map(), rows=new Map(), recordRows=new Map(),tupleRows=new Map(),effectRows=new Map();
   const name=(v,names,prefix)=>{ if(!names.has(v)) names.set(v, `${prefix}${names.size || ''}`); return variableNames.get(v)||names.get(v); };
   // Keep row names stable and avoid reusing their identifiers for value types.
-  const reserved=new Set([...visitedTypes,...free(type)].flatMap(t=>
+  const reserved=new Set([...visitedTypes,...freeVariables].flatMap(t=>
     (t.tag==='var'||t.tag==='rigid') ? ({'effect-row':["'e"],'record-row':["'r"],'tuple-row':["'t"]}[t.sort]||[]) : []));
   let nextValueName=0;
   const alphabetic=i=>{let text='';do{text=String.fromCharCode(97+i%26)+text;i=Math.floor(i/26)-1;}while(i>=0);return "'"+text;};
@@ -679,6 +911,7 @@ export function formatType(type,{names=null,variableNames=new Map(),showConstrai
   }
   function render(t) {
     t=prune(t);
+    if(showDefaultIntegers&&t.tag==='var'&&t.numericLiterals)return 'int';
     if(t.tag==='var'||t.tag==='rigid') return t.sort==='effect-row' ? name(t,effectRows,"'e") : t.sort==='tuple-row' ? name(t,tupleRows,"'t") : t.sort==='record-row' ? name(t,recordRows,"'r") : t.sort==='row' ? name(t,rows,'..s') : valueName(t);
     if(['record','record-row','record-empty'].includes(t.tag)) {
       const {fields,tail}=flattenRecord(t.tag==='record'?t.row:t);
@@ -695,33 +928,58 @@ export function formatType(type,{names=null,variableNames=new Map(),showConstrai
     if(t.tag==='region')return "'"+t.name;
     if(t.tag==='atom') return t.name;
     if(t.tag==='adt') return t.borrowSyntax ? `&${render(t.args[1])}` : t.args.length ? `(${t.name} ${t.args.map(render).join(' ')})` : t.name;
-    if(t.tag==='stream')return `(stream ${render(t.item)} { ->${renderEffects(t)} })`;
+    if(t.tag==='stream')return `(stream ${render(t.item)} ${renderEffectRow(t,true)||'{}'})`;
   if(t.tag==='list') return `[${render(t.item)}]`;
-    if(t.tag==='continuation')return `continuation { ${renderStack(t.input)} -> ${renderStack(t.output)}${renderEffects(t)} }`;
-    if(t.tag==='quote') return `{ ${renderStack(t.input)} -> ${renderStack(t.output)}${renderEffects(t)} }`;
+    if(t.tag==='continuation')return `continuation { ${renderSignature(t)} }`;
+    if(t.tag==='quote')return `{ ${renderSignature(t)} }`;
     return renderStack(t);
   }
-  function renderEffects(t) {
-    if(!t.effects)return '';
+  function visibleEffects(t) {
+    if(visibleEffectRows.has(t))return visibleEffectRows.get(t);
     const view=effectView(t.effects),accepted=[...acceptedEffects.get(t)?.values()||[]]
       .filter(entry=>!view.entries.some(e=>e.name===entry.name&&!e.target&&!e.skip));
     const inputRegions=new Set(t.input?stackItems(t.input).filter(ref=>ref.borrowSyntax).map(ref=>prune(ref.args[0])):[]);
-    const visible=[...view.entries,...accepted].filter(e=>e.name!=='borrowMut'||!inputRegions.has(prune(e.args[0])));
-    const parts=[...new Set(visible.map(e=>[e.name+(e.target?'@'+e.target:(e.skip?'^'+e.skip:'')),...e.args.map(a=>sortOf(prune(a))==='row'?`(${renderStack(a)})`:render(a))].join(' ')))].sort();
-    const tails=[...view.tails].map(render).sort();
-    return parts.length||tails.length ? ` / {${parts.join(', ')}${tails.length?` | ${tails.join(', ')}`:''}}` : '';
+    const row={entries:[...view.entries,...accepted].filter(e=>e.name!=='borrowMut'||!inputRegions.has(prune(e.args[0]))),tails:view.tails};
+    visibleEffectRows.set(t,row);return row;
   }
-  function renderStack(t) {
+  function renderEffectRow(t,compact=false) {
+    if(!t.effects)return '';
+    const view=visibleEffects(t);
+    const parts=[...new Set(view.entries.map(e=>[e.name+(e.target?'@'+e.target:(e.skip?'^'+e.skip:'')),...e.args.map(a=>sortOf(prune(a))==='row'?`(${renderStack(a)})`:render(a))].join(' ')))].sort();
+    const tails=[...view.tails].map(render).sort();
+    return parts.length||tails.length
+      ? `{${parts.join(', ')}${tails.length?`${parts.length||!compact?' ':''}| ${tails.join(', ')}`:''}}`
+      : '';
+  }
+  function renderStack(t,omit=null) {
     const items=[]; t=prune(t);if(t.tag==='bottom')return '!';
     while(t.tag==='push') { items.unshift(render(t.item)); t=prune(t.rest); }
-    if(t.tag!=='empty') items.unshift(render(t));
-    return items.length ? items.join(' ') : '∅';
+    if(t===omit)return items.join(', ');
+    if(t.tag!=='empty')items.unshift(render(t));
+    return items.length ? items.join(', ') : '∅';
+  }
+  function renderSignature(t) {
+    const input=stackTail(t.input),output=stackTail(t.output);
+    const uses=(input===output?2:output.tag==='bottom'?1:0);
+    const omit=!showStackRows&&rowUses.get(input)===uses?input:null;
+    const before=renderStack(t.input,omit),after=renderStack(t.output,omit),effect=renderEffectRow(t);
+    return [before,'->',after,effect&&'/ '+effect].filter(Boolean).join(' ');
   }
   const t=prune(type);
-  const body=t.tag==='quote' ? `${renderStack(t.input)} -> ${renderStack(t.output)}${renderEffects(t)}` : render(t);
-  const constraints=[...new Set([...free(t)].flatMap(v=>[...(v.relations||[]).map(r=>r.name+' '+r.args.map(render).join(' ')),...[...v.associated||[]].map(([n,ts])=>`${n} ${render(v)} ${ts.map(render).join(' ')}`),...[...v.classes||[]].sort().map(c=>`${c} ${render(v)}`),...(v.eachItem?[`streem ${render(v)} ${render(v.eachItem)}`]:[]),...(v.handlerAnswer?[`handles ${render(v)} ${render(v.handlerAnswer)}`]:[])]))];
+  const body=t.tag==='quote' ? renderSignature(t) : hideStackTail&&t.tag==='push' ? renderStack(t,stackTail(t)) : render(t);
+  function renderStreem(v){
+    const constraint=`streem ${render(v)} ${render(v.eachItem)}`;
+    const rows=v.eachEffectBounds||v.eachEffects&&[v.eachEffects];
+    return rows?rows.map(effects=>constraint+' '+(renderEffectRow({effects},true)||'{}')):[constraint];
+  }
+  const constraints=showConstraints?[...new Set([...freeVariables].flatMap(v=>[...(v.relations||[]).map(r=>r.name+' '+r.args.map(render).join(' ')),...[...v.associated||[]].map(([n,ts])=>`${n} ${render(v)} ${ts.map(render).join(' ')}`),...[...v.classes||[]].sort().map(c=>`${c} ${render(v)}`),...(v.eachItem?renderStreem(v):[]),...(v.handlerAnswer?[`handles ${render(v)} ${render(v.handlerAnswer)}`]:[])]))]:[];
   if(names)for(const group of [values,rows,recordRows,tupleRows,effectRows])for(const [v,n] of group)names.set(v,variableNames.get(v)||n);
   return showConstraints&&constraints.length?`${constraints.join(', ')} => ${body}`:body;
+}
+
+// Dispatch and specialization keys require the entire stack shape.
+export function formatTypeKey(type,options) {
+  return formatType(type,{...options,showStackRows:true});
 }
 
 function builtinSchemes() {
@@ -927,6 +1185,7 @@ class Inference {
     if(node.directBorrowCall)return this.apply(effect,current,node);
     const parameters=stackItems(effect.input);
     if(!parameters.some(isMutableReference))return this.apply(effect,current,node);
+    requireStackDepth(current,parameters.length,node,effect.input);
     const owned=[],regions=new Set(),ordinary=[];
     let rest=current;
     for(let i=parameters.length-1;i>=0;i--){
@@ -1021,7 +1280,7 @@ class Inference {
       }
     };
     const trial=new Inference();
-    Object.assign(trial,{definitions:this.definitions,functions,constructors:this.constructors,
+    Object.assign(trial,{definitions:this.definitions,functions,unavailable:this.unavailable,constructors:this.constructors,
       dataTypes:this.dataTypes,effects:this.effects,probingIndexUpdate:true});
     const scope=new Map([...env].map(([name,scheme])=>[name,detach(scheme)]));
     const item=variable(),input=push(EMPTY,item);
@@ -1046,14 +1305,26 @@ class Inference {
   pop(current, token) {
     if(isBottom(current))return [BOTTOM,variable()];
     const rest=row(),item=variable();
-    if(prune(current).tag==='empty') throw new StaticTypeError('Stack underflow: value required on empty stack',token);
+    if(['empty','rigid'].includes(prune(current).tag))requireStackDepth(current,1,token);
     unify(current,push(rest,item),token); return [rest,item];
   }
   traceVariable(token,type) {
     if(!this.trace||!token||(token.sourceName||token.value).startsWith('@'))return;
     (this.trace.variableTypes??=new Map()).set(token,type);
   }
-  apply(effect,current,token) { effect=prune(effect);checkNeverPromises(current,effect.input,token);checkEffectPromises(current,effect.input,token); const output=row(); unify(effect,quote(current,output),token);this.effectSink.dependencies.push({row:effect.effects});return isBottom(output)?BOTTOM:output; }
+  apply(effect,current,token) {
+    effect=prune(effect);
+    checkNeverPromises(current,effect.input,token);
+    checkEffectPromises(current,effect.input,token);
+    const output=row();
+    try{unify(effect,quote(current,output),token);}
+    catch(error){
+      if(error instanceof StackShapeError&&!error.kind)requireStackDepth(current,stackItems(effect.input).length,token,effect.input);
+      throw error;
+    }
+    this.effectSink.dependencies.push({row:effect.effects,...(this.unavailable&&token?{sourceToken:token}:{})});
+    return isBottom(output)?BOTTOM:output;
+  }
   single(nodes,env,bound,token) {
     const result=this.sequence(nodes,EMPTY,new Map(env),bound),value=variable();
     if(isBottom(result))return BOTTOM;
@@ -1069,15 +1340,20 @@ class Inference {
     const entry=current;
     env.locals ??= new Set();
     bound.references ??= new Map();
-    for(const node of nodes) {
+    let lastConsumer;
+    try{for(const node of nodes) {
       if(isBottom(current))break;
+      if(this.editorInitializers?.nodes===nodes)this.editorInitializers.recovery.initializer=node;
       activeProtected=envFree(env);
       const trace=this.trace ? {input:current,env:new Map(env)} : null;
+      const trackStack=this.unavailable&& !['application','scope'].includes(node.kind);
+      const before=trackStack?stackItems(current).length:0,tail=trackStack?stackTail(current):null;
       if(node.kind==='word'&&node.value==='borrowMut')throw new StaticTypeError('borrowMut is a protected capability effect and cannot be performed directly',node);
       if(node.kind==='word' && node.target && (!this.effects.has(node.value)||env.has(node.value)))throw new StaticTypeError('Only effect operations can have a target label; shadowed operations cannot be targeted',node);
       if(node.kind==='capture') {
         if(node.slots.length) {
           const count=Math.max(...node.slots.map(s=>s.index))+1,values=[];
+          requireStackDepth(current,count,node.slots.find(s=>s.index===count-1));
           for(let i=0;i<count;i++){let value;[current,value]=this.pop(current,node.slots[0]);values.push(value);}
           for(const s of node.slots){bound.references.set(s,values[s.index]);if(s.capturedName)env.set(s.capturedName,mono(values[s.index]));}
           const removed=new Set(node.slots.filter(s=>!s.peek).map(s=>s.index));
@@ -1126,6 +1402,7 @@ class Inference {
         else {const [rest,value]=this.pop(current,node);current=push(rest,value);}
       } else if(node.kind==='bind') {
         const values=[];
+        requireStackDepth(current,node.patterns.length,node);
         for(let i=0;i<node.patterns.length;i++){let value;[current,value]=this.pop(current,node);values.unshift(value);}
         const matched=new Map();node.patterns.forEach((p,i)=>this.pattern(p,values[i],matched));
         const fields=node.names.map(name=>matched.get(name).type);
@@ -1200,8 +1477,8 @@ class Inference {
           for(const p of branch.patterns){let value;[trial,value]=this.pop(trial,p);args.unshift(value);}
           local.locals=new Set(patternNames(branch.patterns));
           branch.patterns.forEach((p,i)=>this.pattern(p,args[i],local));
-          if(branch.guard){trial=this.sequence(branch.guard,trial,new Map(local));let flag;[trial,flag]=this.pop(trial,branch.token);unify(flag,BOOL,branch.token);}
-          unify(output,this.sequence(branch.body,trial,local),branch.token);
+          if(branch.guard){trial=this.sequence(branch.guard,trial,new Map(local));let flag;const at=this.unavailable?resultToken(branch.guard,branch.token):branch.token;[trial,flag]=this.pop(trial,at);unify(flag,BOOL,at);}
+          unify(output,this.sequence(branch.body,trial,local),this.unavailable?resultToken(branch.body,branch.token):branch.token);
         }
         current=output;
       }
@@ -1322,6 +1599,7 @@ class Inference {
         if(isBottom(result))current=BOTTOM;else {unify(result,EMPTY,node);current=push(current,list(item));}
       } else if(node.kind==='quote') {
         const captured=[...envFree(env)].filter(v=>v.sort!=='row'),input=row(),type=this.labeledBlock(node.body,input,new Map(env),node.blockLabel,node);
+        quotationSources.set(type,node);
         if(captured.length)type.captures=captured;
         current=push(current,type);
       } else if(!node.intrinsicReference&&env.has(node.value)) {
@@ -1357,6 +1635,7 @@ class Inference {
         if(trace){trace.handlers=expectedHandlers;trace.bodyType=expectedBody;}
         current=concatRows(current,answer);
       }
+      else if(this.unavailable?.has(node.value))throw new UnavailableType('Type unavailable for '+node.value,node);
       else if(this.functions.has(node.value)) {
         if(['maxi','mini','maxiBy','miniBy','nth','pop','peek','vpop','vpeek'].includes(node.value)&&!isStandardOption({dataTypes:this.dataTypes,constructors:this.constructors}))throw new StaticTypeError(node.value+' requires data option a = None | Some a',node);
         if(node.value==='toNum' && !isStandardOption({dataTypes:this.dataTypes,constructors:this.constructors}))throw new StaticTypeError('toNum requires data option a = None | Some a',node);
@@ -1404,6 +1683,17 @@ class Inference {
       if([...observed.accesses||[]].some(owner=>this.activeLoans.has(owner)))throw new StaticTypeError('A call accesses an exclusively borrowed variable',node);
       if(observed.entries.some(e=>e.name==='borrowMut'&&this.suspendedLoans.has(prune(e.args[0]))))throw new StaticTypeError('Parent mutable reference is suspended during reborrow',node);
       if(trace) { trace.output=current;this.trace.set(node,trace); }
+      if(trackStack){
+        const after=stackItems(current).length;
+        if(tail===stackTail(current)&&before!==after)
+          lastConsumer=after<before?{token:node,message:`This term reduced the stack from ${before} to ${after} values.`}:null;
+      }
+    }}catch(error){
+      if(error instanceof StackShapeError&&error.kind==='input'&&!error.checkedConsumer){
+        error.checkedConsumer=true;
+        if(lastConsumer&&!error.related.length)error.related.push(lastConsumer);
+      }
+      throw error;
     }
     return current;
   }
@@ -1530,7 +1820,21 @@ class Inference {
 
 function syntaxValue(syntax,parameters){const value=syntaxType(syntax,parameters);if(sortOf(prune(value))!=='value')throw new StaticTypeError('Stack row used as a value type');return value;}
 function syntaxStack(nodes,parameters,base=row()){let result=base;for(const [i,node] of nodes.entries()){if(node.tag==='stack-row'){if(i)throw new StaticTypeError('Stack row must precede stack values');result=syntaxType(node,parameters);}else if(node.tag==='borrow-input')result=push(result,{...adt('mutref',[variable(),syntaxValue(node.item,parameters)]),borrowSyntax:true});else result=push(result,syntaxValue(node,parameters));}return result;}
+function syntaxEffectRow(syntax,parameters,implicit=[]) {
+  const result=effects([...implicit,...syntax.effects.map(e=>{
+    const op=activeFamilies.get(e.name);if(!op)throw new StaticTypeError(`Unknown effect: ${e.name}`,e.token);
+    if(e.args.length!==(op.parameters?.length||0))throw new StaticTypeError(`Effect ${e.name} requires ${op.parameters?.length||0} type arguments`,e.token);
+    const args=e.args.map(t=>syntaxType(t,parameters));args.forEach((t,i)=>{if(sortOf(prune(t))!==(op.rowParameters?.includes(op.parameters[i])?'row':'value'))throw new StaticTypeError(`Wrong kind of argument for effect ${e.name}`,e.token);});return {name:e.name,args};
+  })]);
+  if(syntax.effectTail){
+    if(!parameters.has(syntax.effectTail))parameters.set(syntax.effectTail,{...variable('effect-row'),explicitEffect:true});
+    const tail=parameters.get(syntax.effectTail);if(sortOf(prune(tail))!=='effect-row')throw new StaticTypeError('Effect row parameter used as another kind of type');
+    result.dependencies.push({row:tail});
+  }
+  return result;
+}
 function syntaxType(syntax,parameters) {
+  if(syntax.tag==='effect-row')return syntaxEffectRow(syntax,parameters);
   if(syntax.tag==='stack-sequence')return syntaxStack(syntax.items,parameters,EMPTY);
   if(syntax.tag==='stack-row'){if(!parameters.has(syntax.name))parameters.set(syntax.name,row());const value=parameters.get(syntax.name);if(sortOf(prune(value))!=='row')throw new StaticTypeError('Stack row parameter used as another kind of type');value.keepNativePrefix=true;return value;}
   if(syntax.tag==='stream'){const block=syntaxType(syntax.block,parameters);return {tag:'stream',item:syntaxValue(syntax.item,parameters),effects:block.effects,effectBound:block.effectBound};}
@@ -1554,16 +1858,7 @@ function syntaxType(syntax,parameters) {
   const s=row();
   const result={...quote(syntaxStack(syntax.input,parameters,s),syntax.never?BOTTOM:syntaxStack(syntax.output,parameters,s)),...(syntax.tag==='continuation'?{tag:'continuation'}:{})};
   if(syntax.effects) {
-    result.effects=effects([...borrowEffects(result),...syntax.effects.map(e=>{
-      const op=activeFamilies.get(e.name);if(!op)throw new StaticTypeError(`Unknown effect: ${e.name}`);
-      if(e.args.length!==(op.parameters?.length||0))throw new StaticTypeError(`Effect ${e.name} requires ${op.parameters?.length||0} type arguments`);
-      const args=e.args.map(t=>syntaxType(t,parameters));args.forEach((t,i)=>{if(sortOf(prune(t))!==(op.rowParameters?.includes(op.parameters[i])?'row':'value'))throw new StaticTypeError(`Wrong kind of argument for effect ${e.name}`);});return {name:e.name,args};
-    })]);
-    if(syntax.effectTail){
-      if(!parameters.has(syntax.effectTail))parameters.set(syntax.effectTail,{...variable('effect-row'),explicitEffect:true});
-      const tail=parameters.get(syntax.effectTail);if(sortOf(prune(tail))!=='effect-row')throw new StaticTypeError('Effect row parameter used as another kind of type');
-      result.effects.dependencies.push({row:tail});
-    }
+    result.effects=syntaxEffectRow(syntax,parameters,borrowEffects(result));
     result.effectBound=effects([...result.effects.entries],[...result.effects.dependencies]);
   }
   return result;
@@ -1577,26 +1872,34 @@ function constructorTypes(constructor) {
 
 // Declarations use : syntax. A single arrow separates input
 // and output stacks; lowercase type names are universally quantified.
-function annotation(source, token, dataTypes,extraParameters=[]) {
+function annotation(source, token, dataTypes,extraParameters=[],sourceTokens=[]) {
   if(source.trim()==='!')return generalize(quote(row(),BOTTOM));
   const parts=source.split('=>');
   if(parts.length>2)throw new StaticTypeError('Invalid constraint annotation',token);
   const effectSource=parts.at(-1),parameters=new Map(extraParameters.map(n=>[n,variable()]));
-  const tokens=effectSource.match(/\.\.|->|[&\[\]{}():,|#!/]|'?[A-Za-z_][A-Za-z0-9_']*/g)||[];
+  const typeWords = text => text.match(/\.\.|->|[&\[\]{}():,|#!/]|'?[A-Za-z_][A-Za-z0-9_']*/g)||[];
+  const tokens=typeWords(effectSource);
   if(tokens.join('')!==effectSource.replace(/\s/g,'')) throw new StaticTypeError('Invalid type annotation',token);
-  const parser=typeSyntax(tokens,dataTypes,null,message=>{throw new StaticTypeError(message,token);});
+  const start=sourceTokens.findIndex(t=>t.value==='=>')+1;
+  const locations=sourceTokens.slice(start).flatMap(t=>typeWords(String(t.value)).map(()=>t));
+  const parser=typeSyntax(tokens,dataTypes,null,(message,at)=>{throw new StaticTypeError(message,at||token);},locations);
   let depth=0,hasArrow=false;
   for(const t of tokens){if(t==='->' && depth===0)hasArrow=true;if(['(','[','{'].includes(t))depth++;if([')',']','}'].includes(t))depth--;}
   let result;
   if(hasArrow)result=parser.effect();
   else {const output=parser.types();if(output.length!==1)throw new StaticTypeError('Value annotation requires one type',token);result={tag:'quote',input:[],output};}
   if(!parser.done())throw new StaticTypeError('Unexpected type annotation token',token);
-  const type=syntaxType(result,parameters);
-  if(parts.length===2)for(const constraint of parts[0].split(',')) {
+  let type;
+  try{type=syntaxType(result,parameters);}
+  catch(error){
+    if(error instanceof StaticTypeError&&!error.token)error.token=token;
+    throw error;
+  }
+  if(parts.length===2)for(const constraint of splitConstraints(parts[0])) {
     const c=classConstraint(constraint,n=>activeClasses.has(n)||n==='handles');
     if(!c)throw new StaticTypeError('Invalid class constraint',token);
     const cls=activeClasses.get(c.name),associatedCount=c.name==='streem'?1:(cls?.associated?.length||0),count=cls?classParameters(cls).length:1;
-    const parser=typeSyntax(c.args,dataTypes,null,m=>{throw new StaticTypeError(m,token);}),syntax=parser.types();if(!parser.done())throw new StaticTypeError('Invalid class constraint type',token);
+    const parser=typeSyntax(c.args,dataTypes,null,m=>{throw new StaticTypeError(m,token);}),syntax=parser.constraintArgs(c.name);if(!parser.done())throw new StaticTypeError('Invalid class constraint type',token);
     const args=syntax.map((t,i)=>{
       function check(t){if(t?.tag==='param'&&!parameters.has(t.name)){if(associatedCount&&i>=count&&t.name.startsWith("'"))parameters.set(t.name,variable());else throw new StaticTypeError('Constraint must name a type variable in the method effect',token);}else if(t&&typeof t==='object')for(const v of Object.values(t))if(Array.isArray(v))v.forEach(check);else if(v&&typeof v==='object')check(v);}
       check(t);return syntaxType(t,parameters);
@@ -1605,6 +1908,10 @@ function annotation(source, token, dataTypes,extraParameters=[]) {
     else requireConstraint(c.name,args,token);
   }
   return {...generalize(type),parameters};
+}
+
+function clauseAnnotation(clauses,dataTypes) {
+  return annotation(clauses.signature,clauses.signatureTokens?.[0]||clauses[0].token,dataTypes,[],clauses.signatureTokens);
 }
 
 function dependencies(clauses,definitions,globals) {
@@ -1661,13 +1968,17 @@ function components(definitions,globals) {
   return result;
 }
 
-function prepare(definitions,globalValues,initialized=false) {
+function prepare(definitions,globalValues,initialized=false,recovery=null) {
   definitions=withStandardFunctions(withOption(definitions));
-  for(const [name,token] of definitions.publicFunctions||[])if(definitions.has(name)&&typeof definitions.get(name).signature!=='string')throw new StaticTypeError('Exported function '+(token.sourceName||name)+' requires an explicit type annotation (:)',token);
+  for(const [name,token] of definitions.publicFunctions||[])if(!recovery?.unavailable.has(name)&&definitions.has(name)&&typeof definitions.get(name).signature!=='string'){
+    if(recovery)recovery.group=[name];
+    throw new StaticTypeError('Exported function '+(token.sourceName||name)+' requires an explicit type annotation (:)',token);
+  }
 
   const operators=installOperatorClasses(new Map(definitions.classes||[]),new Map(definitions.methods||[]));resolveInheritance(operators.classes,(message,t)=>{throw new StaticTypeError(message,t);});
   activeClasses=operators.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();
   const inference=new Inference();
+  inference.unavailable=recovery?.unavailable;
   inference.definitions=definitions;
   inference.classes=activeClasses;
   inference.effects=ioEffects(definitions.effects);activeEffects=inference.effects;activeFamilies=effectFamilies(activeEffects);
@@ -1688,7 +1999,7 @@ function prepare(definitions,globalValues,initialized=false) {
     const dataTypes=definitions.dataTypes||new Map();
     const methodTypes=m.collectionOperation&&name!=='push'&&!isStandardOption(definitions)
       ?new Map(dataTypes).set('option',{parameters:["'a"]}):dataTypes;
-    const scheme=annotation(`${m.className} ${arguments_}${getter} => ${m.signature}`,m.token,methodTypes,parameters);
+    const scheme=annotation(`${m.className} ${arguments_}${getter} => ${m.signature}`,m.token,methodTypes,parameters,m.signatureTokens);
     if(m.indexUpdate)unify(stackTail(prune(prune(scheme.type.input).item).input),EMPTY,m.token);
     if(!scheme.type.effectBound)scheme.type.effects=effects(m.borrowedReceiver?borrowEffects(scheme.type):[]);
     const input=[];let t=prune(scheme.type.input);while(t.tag==='push'){input.unshift(prune(t.item));t=prune(t.rest);}
@@ -1716,19 +2027,32 @@ function prepare(definitions,globalValues,initialized=false) {
   // Reserve names for recursive closures stored in the REPL environment.
   for(const name of definitions.keys())inference.functions.set(name,generalize(quote(row(),row())));
   for(const [name,value] of globalValues)inference.globals.set(name,inference.scheme(value));
-  const initializers=initialized ? [] : definitions.initializers || [];
+  const initializers=initialized ? [] : recovery?.initializers ?? definitions.initializers ?? [];
   inference.rootEnv=inference.globals;
   inference.globals.locals=new Set(globalValues.keys());
-  unify(inference.sequence(initializers,EMPTY,inference.globals),EMPTY);
+  const inferInitializers=env=>{
+    if(recovery)inference.editorInitializers={nodes:initializers,recovery};
+    try{unify(inference.sequence(initializers,EMPTY,env),EMPTY,recovery?resultToken(initializers):undefined);}
+    finally{inference.editorInitializers=null;}
+    if(recovery)recovery.initializer=null;
+  };
+  inferInitializers(inference.globals);
   const initialGlobals=new Map([...inference.globals].filter(([name])=>!globalValues.has(name)));
   const rebuild=()=>new Map([...globalValues].map(([name,value])=>[name,inference.scheme(value)]).concat([...initialGlobals]));
   for(const group of components(definitions,globalValues)) {
+    if(recovery){
+      if(group.some(name=>recovery.unavailable.has(name))){
+        for(const name of group)recovery.unavailable.add(name);
+        continue;
+      }
+      recovery.group=group;
+    }
     inference.globals=rebuild();
     const borrowingSignatures=new Map();
     for(const name of group){
       const clauses=definitions.get(name),signature=clauses.signature;
       if(typeof signature==='string'&&signature.includes('&')){
-        const declared=annotation(signature,clauses[0].token,definitions.dataTypes);
+        const declared=clauseAnnotation(clauses,definitions.dataTypes);
         if(borrowEffects(declared.type).length)borrowingSignatures.set(name,declared);
       }
     }
@@ -1740,9 +2064,9 @@ function prepare(definitions,globalValues,initialized=false) {
         clause.patterns.forEach((p,i)=>inference.pattern(p,args[i],env));
         const parentSink=inference.effectSink;inference.effectSink=effects();
         let bodyInput=base;
-        if(clause.guard){bodyInput=inference.sequence(clause.guard,base,new Map(env));let flag;[bodyInput,flag]=inference.pop(bodyInput,clause.token);unify(flag,BOOL,clause.token);}
+        if(clause.guard){bodyInput=inference.sequence(clause.guard,base,new Map(env));let flag;const at=recovery?resultToken(clause.guard,clause.token):clause.token;[bodyInput,flag]=inference.pop(bodyInput,at);unify(flag,BOOL,at);}
         const output=inference.sequence(clause.body,bodyInput,env);
-        unify(effect,quote(stack(base,...args),output,inference.effectSink),clause.token);inference.effectSink=parentSink;
+        unify(effect,quote(stack(base,...args),output,inference.effectSink),recovery?resultToken(clause.body,clause.token):clause.token);inference.effectSink=parentSink;
       }
     }
     const recursive=group.length>1 || dependencies(definitions.get(group[0]),definitions,globalValues).has(group[0]);
@@ -1750,7 +2074,7 @@ function prepare(definitions,globalValues,initialized=false) {
       // Discover candidate effects without making recursive calls share the
       // caller's ambient row. Then validate EVERY body against those candidates,
       // allowing only common stack tails (never value types) to vary recursively.
-      for(const name of group){const signature=definitions.get(name).signature,declared=typeof signature==='string'?annotation(signature,definitions.get(name)[0].token,definitions.dataTypes):null;if(declared && !declared.type.effectBound)declared.type.effects=effects();inference.functions.set(name,declared && (borrowingSignatures.has(name)||isBottom(declared.type.output))?declared:generalize(quote(row(),row(),effects())));}
+      for(const name of group){const clauses=definitions.get(name),declared=typeof clauses.signature==='string'?clauseAnnotation(clauses,definitions.dataTypes):null;if(declared && !declared.type.effectBound)declared.type.effects=effects();inference.functions.set(name,declared && (borrowingSignatures.has(name)||isBottom(declared.type.output))?declared:generalize(quote(row(),row(),effects())));}
       const candidates=new Map();
       for(const name of group){const effect=quote(row(),row());inferBody(name,effect);candidates.set(name,effect);}
       function rowParameters(t,found=new Set()) {
@@ -1771,19 +2095,17 @@ function prepare(definitions,globalValues,initialized=false) {
     for(const name of group) {
       const clauses=definitions.get(name),inferred=generalize(inference.functions.get(name).type,excluded);
       if(clauses.signature) {
-        const declared=clauses.signature.each?eachEffect(clauses.signature.each):annotation(clauses.signature,clauses[0].token,definitions.dataTypes || new Map());
+        const declared=clauses.signature.each?eachEffect(clauses.signature.each):clauseAnnotation(clauses,definitions.dataTypes || new Map());
         // Class dispatch uses the method contract, so implementations must not
         // silently introduce effects absent from that contract.
-        if(name.startsWith('__tc_') && !declared.type.effectBound) {
-          if(clauses.signature.each) {
-            if(effectView(inferred.type.effects).entries.length)throw new StaticTypeError('each instance must handle its own operations; callback effects are propagated',clauses[0].token);
-          } else declared.type.effectBound=effects(borrowEffects(declared.type));
-        }
+        if(name.startsWith('__tc_') && !declared.type.effectBound)declared.type.effectBound=effects(borrowEffects(declared.type));
         checkNeverPromises(inferred.type,declared.type,clauses[0].token);
         if(isBottom(declared.type.output) && !isBottom(inferred.type.output))throw new StaticTypeError('Function annotated ! may return normally',clauses[0].token);
         const bindings=new Map(),checked=instantiate(declared,true,bindings);
         const actualBindings=new Map(),actual=instantiate(inferred,false,actualBindings);
-        unify(actual.input,checked.input,clauses[0].token);unify(actual.output,checked.output,clauses[0].token);
+        unify(actual.input,checked.input,clauses[0].token);
+        const at=clauses.length===1?resultToken(clauses[0].body,clauses[0].token):clauses[0].token;
+        checkReturnStack(actual.output,checked.output,at,clauses.signatureTokens?.[0]);
         checkBorrowEscape(actual,inference.globals,clauses[0].token);
         if(!checked.effectBound)checked.effects=actual.effects;
         const unresolvedLiterals=[...actualBindings.values()].map(prune).filter(v=>v.tag==='var' && v.numericLiterals);
@@ -1807,6 +2129,7 @@ function prepare(definitions,globalValues,initialized=false) {
       }
     }
     for(const [name,scheme] of published)inference.functions.set(name,scheme);
+    if(recovery)recovery.group=null;
   }
   // Recheck saved closures against the now-final function schemes. Earlier
   // passes may have cached cells while recursive names were placeholders.
@@ -1816,7 +2139,7 @@ function prepare(definitions,globalValues,initialized=false) {
     inference.trace=new Map();
     const env=new Map([...globalValues].map(([name,value])=>[name,inference.scheme(value)]));
     env.locals=new Set(globalValues.keys());inference.rootEnv=env;
-    unify(inference.sequence(initializers,EMPTY,env),EMPTY);
+    inferInitializers(env);
     for(const [name,scheme] of initialGlobals) unify(scheme.type,env.get(name).type);
   }
   return inference;
@@ -1824,7 +2147,36 @@ function prepare(definitions,globalValues,initialized=false) {
 
 export function checkDefinitions(definitions,globals=new Map()) {
   const inference=prepare(definitions,globals);
-  return new Map([...inference.effects.keys(),...inference.constructors.keys(),...definitions.methods?.keys()||[],...[...definitions.keys()].filter(n=>!n.startsWith('__tc_'))].map(name=>[name,formatType(inference.functions.get(name).type)]));
+  return definitionTypes(definitions,inference);
+}
+function definitionTypes(definitions,inference,unavailable=new Set()) {
+  const names=[...inference.effects.keys(),...inference.constructors.keys(),...definitions.methods?.keys()||[],...definitions.keys()];
+  return new Map(names.filter(name=>!unavailable.has(name)&&!name.startsWith('__tc_')).map(name=>[name,formatType(inference.functions.get(name).type)]));
+}
+
+function recoverDefinitions(definitions) {
+  const recovery={unavailable:new Set(),initializers:definitions.initializers||[]};
+  const failures=[];
+  while(true){
+    recovery.group=null;
+    recovery.initializer=null;
+    try{return {base:prepare(definitions,new Map(),false,recovery),failures,recovery};}
+    catch(error){
+      if(!(error instanceof StaticTypeError))throw error;
+      const {group,initializer}=recovery;
+      if(!(error instanceof UnavailableType))failures.push({error,group});
+      // Retry from fresh inference state. Failed unification can mutate
+      // shared types, including the types of mutable module bindings.
+      if(group){for(const name of group)recovery.unavailable.add(name);}
+      else if(initializer){
+        const index=recovery.initializers.indexOf(initializer);
+        for(const node of recovery.initializers.slice(index))if(node.kind==='bind') {
+          for(const name of node.names)recovery.unavailable.add(name);
+        }
+        recovery.initializers=recovery.initializers.slice(0,index);
+      }else return {base:null,failures,recovery};
+    }
+  }
 }
 export function checkExpression(nodes,definitions=new Map(),globals=new Map(),values=[],plan={},initialized=false) {
   const inference=prepare(definitions,globals,initialized),env=new Map(inference.globals);
@@ -1855,7 +2207,7 @@ function specializeEffects(actual,expected,token) {
   const entries=effectView(expected).entries;
   for(const e of effectView(actual).entries) {
     const candidates=entries.filter(x=>x.name===e.name && x.target===e.target && (x.skip||0)===(e.skip||0));
-    const distinct=new Map(candidates.map(x=>[x.args.map(t=>formatType(t,{defaultNumbers:false})).join(','),x]));
+    const distinct=new Map(candidates.map(x=>[x.args.map(t=>formatTypeKey(t,{defaultNumbers:false})).join(','),x]));
     if(distinct.size===1)e.args.forEach((a,i)=>unify(a,[...distinct.values()][0].args[i],token));
   }
 }
@@ -1884,7 +2236,7 @@ function executionTypes(base,definitions) {
   const activate=()=>{activeClasses=base.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();activeEffects=base.effects;activeFamilies=effectFamilies(activeEffects);};
   function fresh() {
     activate();const inf=new Inference();
-    Object.assign(inf,{definitions,functions:base.functions,globals:base.globals,constructors:base.constructors,dataTypes:base.dataTypes,effects:base.effects,trace:new Map(),quotations:new Map(),hostTypes});return inf;
+    Object.assign(inf,{definitions,functions:base.functions,unavailable:base.unavailable,globals:base.globals,constructors:base.constructors,dataTypes:base.dataTypes,effects:base.effects,trace:new Map(),quotations:new Map(),hostTypes});return inf;
   }
   function target(node,effect) {
     activate();const method=definitions.methods.get(node.value);if(method.specialCast)return castInfo(definitions,node,effect).target;let type=prune(effect?.dispatchType||variable());if(type.numericLiterals){unify(type,INT,node);type=prune(type);}
@@ -1897,7 +2249,7 @@ function executionTypes(base,definitions) {
   }
   const clauses=new WeakMap();
   function clause(c,effect) {
-    const key=formatType(effect);if(clauses.get(c)?.has(key))return clauses.get(c).get(key);
+    const key=formatTypeKey(effect);if(clauses.get(c)?.has(key))return clauses.get(c).get(key);
     const inf=fresh(),env=new Map(base.globals),args=[];
     effect=instantiate(generalize(effect));
     const signatureVariables=free(effect);
@@ -1910,6 +2262,27 @@ function executionTypes(base,definitions) {
     inf.trace.signatureVariables=new Set([...signatureVariables].map(prune));
     if(!clauses.has(c))clauses.set(c,new Map());clauses.get(c).set(key,inf.trace);
     return inf.trace;
+  }
+  function partialClause(c,clauses) {
+    const inf=fresh(),env=new Map(base.globals),args=c.patterns.map(()=>variable());
+    let input=row(),error;
+    try{
+      const declared=typeof clauses.signature==='string'?instantiate(clauseAnnotation(clauses,definitions.dataTypes),true):null;
+      if(declared)unify(stack(input,...args),declared.input,c.token);
+      env.locals=new Set(patternNames(c.patterns));
+      c.patterns.forEach((p,i)=>inf.pattern(p,args[i],env));
+      if(c.guard){
+        input=inf.sequence(c.guard,input,new Map(env));
+        const at=resultToken(c.guard,c.token);
+        let flag;[input,flag]=inf.pop(input,at);unify(flag,BOOL,at);
+      }
+      const output=inf.sequence(c.body,input,env);
+      if(declared)checkReturnStack(output,declared.output,resultToken(c.body,c.token),clauses.signatureTokens?.[0]);
+    }catch(cause){
+      if(!(cause instanceof StaticTypeError))throw cause;
+      error=cause;
+    }
+    return {trace:inf.trace,error};
   }
   function observe(values,input) {
     let row=prune(input);
@@ -1944,7 +2317,7 @@ function executionTypes(base,definitions) {
         if(name!==node.value)callEffect=callEffect.borrowedOriginal||callEffect;
       }
       if(definitions.has(name)&&callEffect) {
-        const key=name+':'+formatType(callEffect);if(seen.has(key))continue;seen.add(key);
+        const key=name+':'+formatTypeKey(callEffect);if(seen.has(key))continue;seen.add(key);
         for(const c of definitions.get(name))validate([...(c.guard||[]),...c.body],clause(c,callEffect),seen);
       }
       for(const value of Object.values(node)) {
@@ -1955,7 +2328,7 @@ function executionTypes(base,definitions) {
       }
     }
   }
-  return {trace:base.trace,castInfo:(node,effect)=>{activate();return castInfo(definitions,node,effect);},target,clause,argumentsPlan,local,runtimeCall,validate,observe};
+  return {trace:base.trace,castInfo:(node,effect)=>{activate();return castInfo(definitions,node,effect);},target,clause,partialClause,argumentsPlan,local,runtimeCall,validate,observe};
 }
 export function inferExpression(nodes,definitions=new Map(),globals=new Map(),initialized=false) {
   const inference=prepare(definitions,globals,initialized),input=row();
@@ -1984,8 +2357,16 @@ export function loweringTypes(definitions) {
 
 // Source-positioned instantiated function types for editor hovers. Reuse the
 // checked clause analysis so surrounding arguments and results constrain calls.
-export function occurrenceTypes(definitions,file) {
-  const info=loweringTypes(definitions),result=new Map();
+export function occurrenceTypes(definitions,file,editor=null) {
+  const result=new Map();
+  const recovered=editor&&recoverDefinitions(definitions);
+  const base=recovered?.base;
+  if(recovered&&!base){
+    editor.errors=recovered.failures.map(({error})=>error);
+    return result;
+  }
+  const info=base?{...executionTypes(base,definitions),functions:base.functions}:loweringTypes(definitions);
+  if(base)editor.types=definitionTypes(definitions,base,recovered.recovery.unavailable);
   result.substitutions=new Map();
   result.variables=new Map();
   result.localTypes=new Map();
@@ -2063,16 +2444,38 @@ export function occurrenceTypes(definitions,file) {
       if(emit&&output&&node.file===file&&!['capture','missing'].includes(node.kind)){
         const type=prune(output);
         // An unconstrained row alone has no known stack elements to display.
-        result.stacks.push({node,sequence:sequenceID,type:['empty','var','rigid'].includes(type.tag)||isBottom(type)?null:formatType(output,{variableNames:names,showConstraints:false,defaultNumbers:false})});
+        const tail=stackTail(type),hideStackTail=['var','rigid'].includes(tail.tag)&&!names.has(tail);
+        result.stacks.push({node,sequence:sequenceID,type:['empty','var','rigid'].includes(type.tag)||isBottom(type)?null:formatType(output,{variableNames:names,showConstraints:false,defaultNumbers:false,hideStackTail})});
       }
     };
     sequence(nodes);
   };
-  collect(info.trace||new Map(),definitions.initializers);
+  collect(info.trace||new Map(),recovered?.recovery.initializers??definitions.initializers);
   for(const [name,clauses] of definitions){
+    if(recovered?.recovery.unavailable.has(name))continue;
     if(!clauses.some(c=>c.token?.file===file))continue;
     const scheme=info.functions.get(name);if(!scheme)continue;
     for(const c of clauses)if(c.token?.file===file)collect(info.clause(c,instantiate(scheme)),[...c.guard||[],...c.body]);
+  }
+  if(recovered){
+    const refinements=new Map();
+    const failuresByName=new Map(recovered.failures.flatMap(({error,group})=>(group||[]).map(name=>[name,error])));
+    for(const name of recovered.recovery.unavailable){
+      const clauses=definitions.get(name);
+      if(!clauses)continue;
+      const failure=failuresByName.get(name);
+      for(const c of clauses){
+        const atDefinition=failure?.token===c.token;
+        if(c.token?.file!==file&&!atDefinition)continue;
+        const {trace,error}=info.partialClause(c,clauses);
+        if(atDefinition&&error&&!(error instanceof UnavailableType)&&error.token)refinements.set(failure,error);
+        if(c.token?.file===file){
+          try{collect(trace,[...c.guard||[],...c.body]);}
+          catch(cause){if(!(cause instanceof StaticTypeError))throw cause;}
+        }
+      }
+    }
+    editor.errors=recovered.failures.map(({error})=>refinements.get(error)||error);
   }
   return result;
 }

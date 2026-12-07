@@ -26,7 +26,7 @@ const nativeTypes=new Map([
   ['set', ["'a", "要素型が `'a` のハッシュ集合です。"]],
   ['deque', ["'a", "要素型が `'a` の両端キューです。"]],
   ['heap', ["'a", "要素型が `'a` の二分ヒープです。"]],
-  ['stream', ["'a {-> / { | 'e}}", "走査時に `'e` のエフェクトを伴う、要素型が `'a` の遅延streamです。"]],
+  ['stream', ["'a {| 'e}", "走査時に `'e` のエフェクトを伴う、要素型が `'a` の遅延streamです。エフェクト行を省略すると推論し、`{}` は走査時のエフェクトが空であることを指定します。"]],
   ['mutref', ["'r 'a", "借用領域 `'r` で値型 `'a` を排他的に借用した可変参照です。"]],
   ['continuation', ["{'a -> 'b}", "再開時に `'a` を受け取り、続きの計算が `'b` を返す継続の型です。"]],
 ]);
@@ -81,7 +81,7 @@ function standardClassDefinition(cls,types){
   const members=(cls.associated||[]).filter(a=>a.owner===cls.name).map(a=>'type '+a.name),inferred=[];
   for(const method of cls.methods.values()){
     if(method.className!==cls.name)continue;
-    if(method.signature)members.push(method.name+' : '+method.signature.replace(/'[a-z][A-Za-z0-9_']*/g,p=>associated.get(p)||p));
+    if(method.signature)members.push(method.name+' : '+method.signature.replace(/'[a-z][A-Za-z0-9_']*/g,p=>associated.get(p)||p).replace(/\s+,/g,','));
     else if(types.has(method.name))inferred.push(method.name+' : '+types.get(method.name));
   }
   const header='class '+(constraints.length?constraints.join(', ')+' => ':'')+[cls.name,...classParameters(cls)].join(' ')+' where';

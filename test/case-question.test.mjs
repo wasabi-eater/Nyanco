@@ -24,3 +24,19 @@ test('case rejects the old delimiter and missing bodies',()=>{
  assert.throws(()=>compile('f = case -> x ?'),/requires \?/);
  assert.deepEqual(new VM(compile('then = 7\nf = case -> x ? then')).evaluate('f 0'),[7]);
 });
+test('a command dedented after a case runs after the selected branch',()=>{
+ const source=`fizzbuzz n =
+    1..=n; each do -> i
+        i % 3, i % 5; case
+            -> 0, 0 ? "FizzBuzz"
+            -> 0, _ ? "Fizz"
+            -> _, 0 ? "Buzz"
+            -> _, _ ? "{i}"
+        print`;
+ for(const program of [source,source.replace('"{i}"','"{i}";')]){
+  const p=compile(program),output=[];
+  assert.equal(p.types.get('fizzbuzz'),'int -> / {io}');
+  assert.deepEqual(new VM({...p,output:line=>output.push(line)}).evaluate('fizzbuzz 15'),[]);
+  assert.deepEqual(output,['1','2','Fizz','4','Buzz','Fizz','7','8','Fizz','Buzz','11','Fizz','13','14','FizzBuzz']);
+ }
+});

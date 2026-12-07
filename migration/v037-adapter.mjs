@@ -6,6 +6,7 @@ import * as current from '../language.mjs';
 import * as types from '../types.mjs';
 import {signatureText,marker} from './v037.mjs';
 import * as old from './v037/language.mjs';
+import {splitConstraints} from '../src/types/class-syntax.mjs';
 export {LanguageError,StaticTypeError,format,builtinNames,lex} from '../language.mjs';
 const histories=new WeakMap();
 const defaults=['num','add','sub','mul','div','mod','pow','eq','ord','and','or','append','each','handles'];
@@ -13,7 +14,7 @@ export function legacyType(text,definitions=new Map()){
   const classes=new Set([...defaults,...definitions.classes?.keys()||[]]);
   let out=text.replace(/\bstreem\b/g,"each");
   const pos=out.indexOf('=>');
-  if(pos>=0)out=out.slice(0,pos).split(',').map(x=>{const parts=x.trim().split(/\s+/);return classes.has(parts[0])?[...parts.slice(1),parts[0]].join(' '):x.trim()}).join(', ')+' =>'+out.slice(pos+2);
+  if(pos>=0)out=splitConstraints(out.slice(0,pos)).map(x=>{const parts=x.trim().split(/\s+/);return classes.has(parts[0])?[...parts.slice(1),parts[0]].join(' '):x.trim()}).join(', ')+' =>'+out.slice(pos+2);
   out=out.replace(/\/ \{([^{}]*)\}/g,(_,body)=>'/ {'+body.split(',').map(x=>{const words=x.trim().split(/\s+/);return definitions.effects?.has(words[0])?[...words.slice(1),words[0]].join(' '):x.trim()}).join(', ')+'}');
   for(const name of definitions.dataTypes?.keys()||[])out=out.replace(new RegExp('\\('+name+" ([^()]*)\\)",'g'),(_,args)=>'('+args+' '+name+')');
   return out;

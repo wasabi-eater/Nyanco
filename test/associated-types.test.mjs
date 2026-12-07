@@ -46,7 +46,7 @@ test('associated result annotations enforce functional dependence and required a
   assert.throws(()=>compile(box+"\nf : ('a box) -> string\nf = unpack"),/Cannot unify/);
   const shared=compile(box+"\nf : 'c 'a unpack, 'c 'b unpack => 'c -> 'a 'b\nf = dup unpack; swap unpack");
   assert.deepEqual(new VM(shared).evaluate("3 Box f"),[3,3]);
-  assert.match(shared.types.get("f"),/-> \.\.s 'b 'b$/);
+  assert.match(shared.types.get("f"),/-> 'b, 'b$/);
 });
 
 test('associated types may be structured and contexts carry associated equalities',()=>{

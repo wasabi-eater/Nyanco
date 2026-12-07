@@ -1,3 +1,6 @@
+import {declarationGroups} from '../frontend/language.mjs';
+import {typePosition} from '../frontend/modules.mjs';
+
 const opens = new Set(['(', '[', '{']);
 const closes = new Set([')', ']', '}']);
 const separators = new Set([',', ';', ';;']);
@@ -16,6 +19,14 @@ function spacing(left, right, gap) {
 
 export function formatSource(text, tokens, {tabSize = 4, insertSpaces = true, insertFinalNewline = false, trimFinalNewlines = false} = {}, reindent = true) {
   const lines = text.split(/(\r?\n)/), byLine = new Map(), protectedLines = new Set();
+  const position = token => token.line + ':' + token.col;
+  const stackRows = new Set();
+  if(tokens.some(token=>token.value==='..'))for(const declaration of declarationGroups(tokens)){
+    const group=['pub','open'].includes(declaration[0]?.value)?declaration.slice(1):declaration;
+    for(let i=1;i<group.length;i++){
+      if(group[i-1].value==='..' && typePosition(group,i))stackRows.add(position(group[i]));
+    }
+  }
   for (const token of tokens) {
     if (token.endLine > token.line) {
       for (let line = token.line; line <= token.endLine; line++) protectedLines.add(line);
@@ -41,7 +52,7 @@ export function formatSource(text, tokens, {tabSize = 4, insertSpaces = true, in
     for (const [index, term] of terms.entries()) {
       if (index) {
         const previous = terms[index - 1], gap = original.slice(previous.endCol - 1, term.col - 1);
-        formatted += /^[ \t]*$/.test(gap) ? spacing(previous, term, gap) : gap;
+        formatted += /^[ \t]*$/.test(gap) ? (stackRows.has(position(term)) ? '' : spacing(previous, term, gap)) : gap;
       }
       formatted += original.slice(term.col - 1, term.endCol - 1);
     }

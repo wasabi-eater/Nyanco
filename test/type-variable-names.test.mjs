@@ -1,13 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {VM,compile} from '../language.mjs';
-import {formatType,typeIR} from '../types.mjs';
+import {formatType,formatTypeKey,typeIR} from '../types.mjs';
 
 test('inferred value variables use letters and retain shared identities',()=>{
   const vm=new VM();
-  assert.equal(vm.infer('swap'),"..s 'b 'a -> ..s 'a 'b");
-  assert.match(vm.infer('from'),/^into 'a 'b => \.\.s 'a -> \.\.s 'b/);
-  assert.equal(vm.infer('dup'),"..s 'a -> ..s 'a 'a");
+  assert.equal(vm.infer('swap'),"'b, 'a -> 'a, 'b");
+  assert.match(vm.infer('from'),/^into 'a 'b => 'a -> 'b/);
+  assert.equal(vm.infer('dup'),"'a -> 'a, 'a");
   assert.equal(compile('f = swap').types.get('f'),vm.infer('swap'));
 });
 
@@ -30,5 +30,20 @@ test('value names do not collide with unchanged effect, record or tuple row name
   assert.match(text,/\| 'e/);assert.match(text,/\| 'r/);assert.match(text,/\| 't/);
   for(const name of ["'e","'r","'t"])assert.equal(text.split(name).length-1,1,text);
   assert.match(text,/'d 'f/);assert.match(text,/'q 's 'u/);
-  assert.match(text,/-> \.\.s/);
+  assert.match(text,/-> \/ \{ \| 'e\}$/);
+  assert.doesNotMatch(text,/\.\.s/);
+});
+
+test('display hides independent stack prefixes and retains relationships and closed stacks',()=>{
+  const s=typeIR.row(),t=typeIR.row(),int={tag:'atom',name:'int'};
+  const emptyEffects={tag:'effects',entries:[],dependencies:[]};
+  const q=(input,output)=>typeIR.quote(input,output,emptyEffects);
+  const callback=q(typeIR.stack(t,int),typeIR.stack(t,int));
+  const independent=q(typeIR.stack(s,callback),s);
+  assert.equal(formatType(independent),'{ int -> int } ->');
+  assert.match(formatTypeKey(independent),/\.\.s/);
+  const shared=q(typeIR.stack(s,q(s,s)),s);
+  assert.equal(formatType(shared),'..s, { ..s -> ..s } -> ..s');
+  assert.equal(formatType(q(s,t)),'..s -> ..s1');
+  assert.equal(formatType(q(typeIR.EMPTY,typeIR.EMPTY)),'∅ -> ∅');
 });

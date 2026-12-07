@@ -67,7 +67,7 @@ main =
 ...chapter('関数・束縛・型', [
 ['functions','引数を持つ関数',[
   'square x = … は、一つの引数に x という名前を付ける関数定義です。呼び出し側の square 7 が、7 を x に渡します。',
-  'square : int -> int は一つの int を消費して一つの int を返す型注釈です。注釈がなくても、処理系は本体と使い方を型検査します。'
+  'square : int -> int は一つの int を消費して一つの int を返す型注釈です。addInts : int, int -> int のように、引数が複数なら型をコンマで区切ります。注釈がなくても、処理系は本体と使い方を型検査します。'
 ],`square : int -> int
 square x = x * x
 
@@ -89,9 +89,9 @@ main =
     "猫"; id; print
     2; float; + 0.5; print`,['7','猫','2.5'],'float を外して型エラーを読んでください。'],
 ['stack-row','スタック行と複数の戻り値',[
-  'Nyanco では値を二つ以上返せます。右側の \'a \'a は、同じ型の二つの値を積むという意味です。',
-  'スタック行 ..s は、処理の手前にある任意のスタック部分を表します。両側に同じ ..s があるので、copy が操作するのは最後の一つだけです。'
-],`copy : ..s 'a -> ..s 'a 'a
+  'Nyanco では値を二つ以上返せます。右側の \'a, \'a は、同じ型の二つの値を積むという意味です。',
+  'スタック行 ..s は、処理の手前にある任意のスタック部分を表します。値の型との間にはコンマを書きます。両側に同じ ..s があるので、copy が操作するのは最後の一つだけです。'
+],`copy : ..s, 'a -> ..s, 'a, 'a
 copy = dup
 main =
     "手前", 4; copy
@@ -268,7 +268,7 @@ main =
   'type は型の別名を作ります。deriving は中身に必要な実装があれば、eq や show などの実装をコンストラクターに基づいて生成します。'
 ],`data box 'a = Box 'a deriving eq, show
 type numberBox = box int
-same : numberBox numberBox -> bool
+same : numberBox, numberBox -> bool
 same = ==
 
 main =

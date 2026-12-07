@@ -160,7 +160,7 @@ test('stack inlay hints display imported type names and clear after dependency e
  const service=new LanguageService(),uri=pathToFileURL(join(dir,'main.nyan')).href,libURI=pathToFileURL(join(dir,'lib/api.nyan')).href;
  const doc=service.update(uri,'import "./lib"\nmain = lib.make',1);assert.deepEqual(doc.diagnostics,[]);
  const params={textDocument:{uri},range:{start:{line:0,character:0},end:{line:2,character:0}}};
- assert.deepEqual(service.request('textDocument/inlayHint',params).map(h=>h.label),[': ..s lib.token']);
+ assert.deepEqual(service.request('textDocument/inlayHint',params).map(h=>h.label),[': lib.token']);
  service.update(libURI,'open data token = Token int\npub make : -> token\nmake = missing',2);
  assert.deepEqual(service.request('textDocument/inlayHint',params),[]);
 }));
@@ -243,7 +243,7 @@ pub class show 'a => describe 'a where
 import "./bridge" as bridge {render as readable}
 keep : readable 'a => 'a -> 'a
 keep x = x
-f : api int api.secret int api.token duo int bridge.payload int -> api int
+f : api int, api.secret int, api.token, duo int, bridge.payload int -> api int
 f x _ _ _ _ = x
 stdId : std.vector int -> std.vector.vector int
 stdId x = x`,
@@ -310,15 +310,17 @@ test('LSP keeps real diagnostic locations when file URI spellings differ',()=>fi
 }));
 
 test('server publishes errors in sibling files at their source and clears them after repair',()=>fixture({
- 'main.nyan':'main = helper',
+ 'main.nyan':'good x = x + 1\nmain = good 2; helper',
  'helper.nyan':'helper =\n  missingInside',
 },(dir,put)=>{
  const input=new PassThrough(),output=new PassThrough(),messages=[];let buffer=Buffer.alloc(0);
  output.on('data',chunk=>{buffer=Buffer.concat([buffer,chunk]);for(;;){const end=buffer.indexOf('\r\n\r\n');if(end<0)return;const count=Number(/Content-Length: (\d+)/i.exec(buffer.subarray(0,end).toString())[1]);if(buffer.length<end+4+count)return;messages.push(JSON.parse(buffer.subarray(end+4,end+4+count)));buffer=buffer.subarray(end+4+count);}});
  const service=startServer(input,output,{exit:()=>{}}),uri=pathToFileURL(join(dir,'main.nyan')).href,helperURI=pathToFileURL(join(dir,'helper.nyan')).href;
  const send=(method,params={},id)=>{const body=Buffer.from(JSON.stringify({jsonrpc:'2.0',method,params,...(id===undefined?{}:{id})}));input.write(Buffer.concat([Buffer.from('Content-Length: '+body.length+'\r\n\r\n'),body]));};
- send('initialize',{},1);send('textDocument/didOpen',{textDocument:{uri,text:'main = helper',version:1}});
+ send('initialize',{},1);send('textDocument/didOpen',{textDocument:{uri,text:'good x = x + 1\nmain = good 2; helper',version:1}});
  assert.deepEqual(service.documents.get(uri).diagnostics,[]);
+ const hover=service.request('textDocument/hover',{textDocument:{uri},position:{line:1,character:8}});
+ assert.match(hover.contents.value,/この項の型[\s\S]*int -> .*int/);
  const diagnostics=messages.filter(m=>m.method==='textDocument/publishDiagnostics');
  assert.deepEqual(diagnostics.find(m=>m.params.uri===uri).params.diagnostics,[]);
  const error=diagnostics.find(m=>m.params.uri===helperURI).params.diagnostics[0];assert.deepEqual(error.range.start,{line:1,character:2});assert.match(error.message,/missingInside/);

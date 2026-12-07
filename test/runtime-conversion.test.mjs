@@ -38,7 +38,7 @@ test('analyzed boolean conversions execute inside a lazy stream with ambient sta
 test('custom conversion wrappers preserve an existing stack prefix',()=>{
  const prefix=source.slice(0,source.indexOf('main ='));
  for(const body of ['9, True; toInt','9, False; toInt','9, True; from','9, False; from']){
-  const program=compile(prefix+'main : -> int int / {exn}\nmain = '+body);
+  const program=compile(prefix+'main : -> int, int / {exn}\nmain = '+body);
   const stack=new VM(program).evaluate('main');
   assert.deepEqual(stack,[9,body.includes('True')?1:0]);
  }

@@ -7,9 +7,9 @@ import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 const run=s=>{const p=compile(s),output=[],vm=new VM({...p,output:s=>output.push(s),warning:()=>{}});return {p,output,stack:vm.evaluate('main')};};
-const source=`sameOrdered : ord 'a => 'a 'a -> bool
+const source=`sameOrdered : ord 'a => 'a, 'a -> bool
 sameOrdered = ==
-differentOrdered : ord 'a => 'a 'a -> bool
+differentOrdered : ord 'a => 'a, 'a -> bool
 differentOrdered = /=
 data ordered = Ordered int
 instance ord ordered where
@@ -126,6 +126,6 @@ instance ord opaque where
   (<=) _ _ = True
   (>) _ _ = False
   (>=) _ _ = True`),/Missing instance method: ==/);
- assert.throws(()=>compile(`f : eq 'a => 'a 'a -> bool
+ assert.throws(()=>compile(`f : eq 'a => 'a, 'a -> bool
 f = <`),/Missing constraint: ord/);
 });

@@ -7,7 +7,7 @@ import {lookupInstance} from '../../types/class-relations.mjs';
 import {collectionQueryType,collectionOperationTarget} from '../../types/operator-classes.mjs';
 import {cppLifetimes} from './cpp-lifetimes.mjs';
 import {parseExpression} from '../../frontend/language.mjs';
-import {checkExpression, formatType, missingOperands, ownedBorrowMethod, StaticTypeError} from '../../types/types.mjs';
+import {checkExpression, formatTypeKey, missingOperands, ownedBorrowMethod, StaticTypeError} from '../../types/types.mjs';
 import {T, tuple, neverValues, StoppedEmission, items, effectParts, copyEnv, freshTypes} from '../native-types.mjs';
 import {transforms, streamTransforms, countTransform, predicateTransform} from '../../runtime/iteration.mjs';
 import {patternNames} from '../../types/type-syntax.mjs';
@@ -361,7 +361,7 @@ ${members.join('\n')}
   }
   const typedDispatch = [...definitions.methods.values()].some(m => m.dispatchIndex < 0 && !m.specialCast);
   const latent = effect => typedDispatch ? T.effectSnapshot(effect.effects) : undefined;
-  const signatureKey = (input, output, effect) => formatType(T.quote(tuple(input), tuple(output), effect && latent(effect)));
+  const signatureKey = (input, output, effect) => formatTypeKey(T.quote(tuple(input), tuple(output), effect && latent(effect)));
   const representation = value => representations.get(value) || representations.get(/^std::move\((\w+)\)$/.exec(value)?.[1]) || 'Value';
   function singleUseValue(producer,ctx,source,stack) {
     if(producer?.ctx!==ctx || stack.includes(source) || ctx.splitAliases?.(source))return false;
@@ -831,7 +831,7 @@ ${members.join('\n')}
       }
     }
     const key = [...env].map(([name, scheme]) =>
-      name + '=' + (scheme.callable ? 'function:' : 'value:') + formatType(scheme.type)).join(';') +
+      name + '=' + (scheme.callable ? 'function:' : 'value:') + formatTypeKey(scheme.type)).join(';') +
       ';arity=' + JSON.stringify(arities) + ';captures=' + JSON.stringify(captures);
     if (!sitesByNode.has(node)) sitesByNode.set(node, new Map());
     const existing = sitesByNode.get(node);
@@ -1108,7 +1108,7 @@ return {option(${args[0]})};
   }
   function valueOperation(kind,type,token) {
     type = T.prune(type);
-    const key = kind + ':' + formatType(type,{defaultNumbers:false});
+    const key = kind + ':' + formatTypeKey(type,{defaultNumbers:false});
     if (helpers.has(key)) return helpers.get(key).fn;
     const fn = `valueOp${helpers.size}`, pair = kind === 'eq' || kind === 'ord';
     const display = displays(kind);

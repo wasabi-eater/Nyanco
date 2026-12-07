@@ -53,8 +53,8 @@ test('collector types include key effects and latent producer effects',()=>{
  const p=compile('f xs = sortBy xs {print $; nop}');assert.match(p.types.get('f'),/ord/);assert.match(p.types.get('f'),/io/);
  assert.match(compile('f = fold (fromYield {print "hi"; yield 1}) 0 {+}').types.get('f'),/io/);
  const vm=new VM();
- assert.equal(vm.infer('count []'),'..s -> ..s int');
- assert.equal(vm.infer('count (fromYield {yield read})'),'..s -> ..s int / {exn, io}');
+ assert.equal(vm.infer('count []'),'-> int');
+ assert.equal(vm.infer('count (fromYield {yield read})'),'-> int / {exn, io}');
  assert.deepEqual(run('main = 100; count [{1}, {2}]; count []').stack,[100,2,0]);
  assert.deepEqual(run('main = count (fromYield {yield 1; 99; break})').stack,[99]);
  assert.deepEqual(run('main = sort [{x: 2}, {x: 1}]').stack[0].map(r=>r.fields.x),[1,2]);
@@ -65,6 +65,68 @@ test('collector types include key effects and latent producer effects',()=>{
 test('value rendering uses comma vectors and prefix constructors recursively',()=>{
  assert.equal(format(run('data tree = Leaf int | Node tree tree\nmain = Node (Leaf 1) (Leaf 2)').stack[0]),'(Node (Leaf 1) (Leaf 2))');
  assert.equal(format(run('main = Some [[1,2], []]').stack[0]),'(Some [[1, 2], []])');
+});
+test('streem annotations connect inferred and explicit traversal rows to calls',()=>{
+ const p=compile(`sum2 = fold 0 {+}
+inferred : streem 'c int => 'c -> int
+inferred = sum2
+collect : streem 'c int {| 'e} => 'c -> int / {| 'e}
+collect = sum2
+pure : streem 'c int {} => 'c -> int / {}
+pure = sum2
+wrapped = pure
+logging : streem 'c int {io} => 'c -> int / {io}
+logging = sum2
+mixed : streem 'c int {io | 'e} => 'c -> int / {io | 'e}
+mixed = sum2
+quiet : streem 'c int {io | 'e} => 'c -> int / {| 'e}
+quiet xs = handle {sum2 xs} {read: {-> k; resume "" k}, put: {-> text k; resume k}}
+two : streem 'a int {| 'e}, streem 'b int {| 'e} => 'a, 'b -> int, int / {| 'e}
+two a b = sum2 a; sum2 b`);
+ const output=[],vm=new VM({...p,output:s=>output.push(s)});
+ const logged='(fromYield {print "hi"; yield 1; yield 2})',fallible='(fromYield {yield (parseInt "1")})';
+ for(const name of ['sum2','inferred','collect']){
+  assert.equal(p.types.get(name),"streem 'a int {| 'e} => 'a -> int / { | 'e}");
+  assert.equal(vm.infer(name+' [1,2]'),'-> int');
+  assert.equal(vm.infer(name+' '+logged),'-> int / {io}');
+ }
+ assert.equal(p.types.get('pure'),"streem 'a int {} => 'a -> int");
+ for(const name of ['pure','wrapped']){
+  assert.deepEqual(vm.evaluate(name+' [1,2]'),[3]);
+  assert.throws(()=>vm.evaluate(name+' '+logged),/Effect io is not allowed/);
+ }
+ assert.equal(vm.infer('logging '+logged),'-> int / {io}');
+ assert.throws(()=>vm.infer('logging '+fallible),/Effect exn is not allowed/);
+ assert.equal(vm.infer('mixed '+logged),'-> int / {io}');
+ assert.equal(vm.infer('mixed '+fallible),'-> int / {exn, io}');
+ assert.equal(vm.infer('quiet '+logged),'-> int');
+ assert.equal(vm.infer('quiet '+fallible),'-> int / {exn}');
+ assert.equal(vm.infer('two [1] '+logged),'-> int, int / {io}');
+ assert.equal(vm.infer('two '+logged+' [1]'),'-> int, int / {io}');
+ assert.equal(vm.infer('two '+logged+' '+fallible),'-> int, int / {exn, io}');
+ assert.deepEqual(vm.evaluate('quiet '+logged),[3]);
+ assert.deepEqual(vm.evaluate('collect '+logged),[3]);
+ assert.deepEqual(output,['hi']);
+ assert.throws(()=>compile("bad : streem 'c int {| 'e} => 'c -> int / {}\nbad = fold 0 {+}"),/effect row.*not allowed/i);
+});
+
+test('streem instance prerequisites can constrain traversal effects',()=>{
+ const p=compile(`data box 'c = Box 'c
+instance streem 'c int {| 'e} => streem (box 'c) where
+  item : int
+  each (Box xs) q = each xs q
+class measure 'a where
+  measure : 'a -> int
+instance streem 'c int {} => measure (box 'c) where
+  measure (Box xs) = fold xs 0 {+}
+pure : streem 'c int {} => 'c -> int / {}
+pure = fold 0 {+}`);
+ const vm=new VM(p);
+ const logged='(Box (fromYield {print "hi"; yield 1}))';
+ assert.equal(vm.infer('count '+logged),'-> int / {io}');
+ assert.throws(()=>vm.infer('pure '+logged),/Effect io is not allowed/);
+ assert.deepEqual(vm.evaluate('measure (Box [1,2])'),[3]);
+ assert.throws(()=>vm.infer('measure '+logged),/Effect io is not allowed/);
 });
 test('native collectors match VM including class instances, key effects and cancel',()=>{
  const {p,output}=run(source),dir=mkdtempSync(join(tmpdir(),'nyanco-collect-'));

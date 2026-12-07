@@ -26,10 +26,17 @@ export function builtinConversion(args){
 
 export function syntaxSource(t){
  if(t.tag==='param'||t.tag==='atom')return t.name;
+ if(t.tag==='effect-row')return effectRowSource(t);
+ if(t.tag==='stack-row')return '.. '+t.name;
+ if(t.tag==='stack-sequence')return '( '+t.items.map(syntaxSource).join(' , ')+' )';
+ if(t.tag==='borrow-input')return '& '+syntaxSource(t.item);
  if(t.tag==='adt')return '( '+[t.name,...t.args.map(syntaxSource)].join(' ')+' )';
  if(t.tag==='list')return '[ '+syntaxSource(t.item)+' ]';
  if(t.tag==='tuple')return '#( '+t.items.map(syntaxSource).join(' ')+(t.tail?' | '+t.tail:'')+' )';
  if(t.tag==='record')return '{ '+t.fields.map(([k,v])=>k+' : '+syntaxSource(v)).join(' , ')+(t.tail?' | '+t.tail:'')+' }';
  if(t.tag==='stream')return 'stream '+syntaxSource(t.item)+' '+syntaxSource(t.block);
- return '{ '+t.input.map(syntaxSource).join(' ')+' -> '+(t.never?'!':t.output.map(syntaxSource).join(' '))+(t.effects?' / { '+t.effects.map(e=>[e.name,...e.args.map(syntaxSource)].join(' ')).join(' , ')+(t.effectTail?' | '+t.effectTail:'')+' }':'')+' }';
+ return (t.tag==='continuation'?'continuation ':'')+'{ '+t.input.map(syntaxSource).join(' , ')+' -> '+(t.never?'!':t.output.map(syntaxSource).join(' , '))+(t.effects?' / '+effectRowSource(t):'')+' }';
+}
+function effectRowSource(t){
+ return '{ '+t.effects.map(e=>[e.name,...e.args.map(syntaxSource)].join(' ')).join(' , ')+(t.effectTail?' | '+t.effectTail:'')+' }';
 }

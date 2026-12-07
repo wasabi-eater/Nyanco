@@ -13,7 +13,7 @@ export function isStandardResult(definitions){
 }
 export function installUnwrap(definitions,add){
  definitions.classes=new Map(definitions.classes);definitions.methods=new Map(definitions.methods);
- const token={file:'<standard>',line:1,col:1},signatures={unwrap:"'c -> 'associated_item / {exn}",unwrapOr:"'c 'associated_item -> 'associated_item",unwrapOrElse:"'c {-> 'associated_item / { | 'e}} -> 'associated_item / { | 'e}"};
+ const token={file:'<standard>',line:1,col:1},signatures={unwrap:"'c -> 'associated_item / {exn}",unwrapOr:"'c , 'associated_item -> 'associated_item",unwrapOrElse:"'c , {-> 'associated_item / { | 'e}} -> 'associated_item / { | 'e}"};
  let c=definitions.classes.get('unwrap');
  if(!c){c={name:'unwrap',param:"'c",params:["'c"],associated:[{name:'item',param:"'associated_item",owner:'unwrap'}],supers:[],superConstraints:[],methods:new Map(),instances:new Map(),standard:true,token};
   for(const [name,signature] of Object.entries(signatures)){const m={name,className:'unwrap',param:"'c",params:["'c"],signature,token};c.methods.set(name,m);definitions.methods.set(name,m);}
@@ -39,7 +39,7 @@ export function installUnwrap(definitions,add){
 export function installOrElse(definitions,add){
  const token={file:'<standard>',line:1,col:1};
  let c=definitions.classes.get('orElse');
- if(!c){c={name:'orElse',param:"'a",params:["'a"],associated:[],supers:[],methods:new Map(),instances:new Map(),standard:true,token};for(const [name,signature] of [['||',"'a 'a -> 'a"],['hasValue',"'a -> bool"]]){const m={name,className:'orElse',param:"'a",signature,token};c.methods.set(name,m);definitions.methods.set(name,m);}}
+ if(!c){c={name:'orElse',param:"'a",params:["'a"],associated:[],supers:[],methods:new Map(),instances:new Map(),standard:true,token};for(const [name,signature] of [['||',"'a , 'a -> 'a"],['hasValue',"'a -> bool"]]){const m={name,className:'orElse',param:"'a",signature,token};c.methods.set(name,m);definitions.methods.set(name,m);}}
  else c={...c,instances:new Map(c.instances)};
  definitions.classes.set('orElse',c);
  for(const type of ['bool','option','result']){

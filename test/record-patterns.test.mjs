@@ -84,7 +84,7 @@ pub interpolated : -> string
 interpolated = "record={ {:name} }"
 pub echo : {name: 'a, age: 'b | 'r} -> {name: 'a, age: 'b}
 echo {:name, :age} = {:name, :age}
-pub speak : ..s {name: 'a | 'r} -> ..s / {io}
+pub speak : ..s, {name: 'a | 'r} -> ..s / {io}
 speak {name: ~} = print
 `);
   const entry=join(dir,'main.nyan');writeFileSync(entry,'import "./lib"\nmain = print lib.stored; print (lib.echo {name: "x", age: 1, extra: True}); lib.speak {name: "hello", extra: 1}; print lib.interpolated');

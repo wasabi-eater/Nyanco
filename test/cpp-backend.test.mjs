@@ -69,11 +69,11 @@ main = print "EffectWorker transform"`));
 });
 
 test('scalar arithmetic and ordinary function calls avoid boxing', () => {
-  const source = transpileCpp(compile(`calc : int int -> int
+  const source = transpileCpp(compile(`calc : int, int -> int
 calc x y =
     total <- x + y
     total * 2
-mixed : int -> int string bool
+mixed : int -> int, string, bool
 mixed x = x, "hi", True
 main = mixed (calc 2 3); drop; drop`));
   const arithmetic = source.match(/Int fn\d+\(Machine& m, Int arg\d+, Int arg\d+\) \{[\s\S]*?No matching pattern for calc/);
@@ -170,9 +170,9 @@ main =
 });
 
 test('known bit operations lower to native scalars and checked positions', () => {
-  const source = transpileCpp(compile(`change : byte int -> byte bool
+  const source = transpileCpp(compile(`change : byte, int -> byte, bool
 change b n = clearBit (setBit (b .<<. n) n) 0; testBit b n
-logical : bool bool -> bool
+logical : bool, bool -> bool
 logical a b = xor (a .&. b) (a .|. b)
 main = change (toByte 5) 1; drop; drop; logical True False`));
   const emitted = source.slice(source.lastIndexOf('\nnamespace nyanco {'));
@@ -292,7 +292,7 @@ effect ask : -> int
 data tree 'a = Leaf 'a | Branch (tree 'a) (tree 'a) deriving eq, hash, ord
 sumTree (Leaf n) = n
 sumTree (Branch left right) = (sumTree left) + (sumTree right)
-mixed : int -> int string bool
+mixed : int -> int, string, bool
 mixed x = x, "hi", True
 localCapture x =
     value <- x + 2

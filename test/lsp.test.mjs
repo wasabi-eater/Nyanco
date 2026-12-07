@@ -13,7 +13,7 @@ type pair = #(int string)
 class show 'a => displayable 'a where
     type item
     get : 'a -> item
-f : ord 'a => [int] option 'a -> float
+f : ord 'a => [int], option 'a -> float
 f = drop; drop; 0.5
 main = int 2.5
 instance displayable (model int) where
@@ -23,7 +23,7 @@ instance displayable (model int) where
   assert.deepEqual(service.update(uri,source,1).diagnostics,[]);
   const hover=(line,word)=>service.request('textDocument/hover',{textDocument:{uri},position:{line,character:source.split('\n')[line].indexOf(word)}}).contents.value;
   assert.match(hover(0,'model'),/data model 'a = Empty \| Filled 'a deriving eq/);
-  assert.match(hover(0,'eq'),/std\.classes\.eq[\s\S]*== : 'a 'a -> bool/);
+  assert.match(hover(0,'eq'),/std\.classes\.eq[\s\S]*== : 'a, 'a -> bool/);
   assert.match(hover(1,'pair'),/type pair = #\(int string\)/);
   assert.match(hover(1,'string'),/std\.text\.string[\s\S]*UTF-8/);
   assert.match(hover(2,'displayable'),/class show 'a => displayable 'a where\n    type item\n    get : 'a -> item/);
@@ -54,6 +54,8 @@ test('formatting honors indentation, preserves layout and returns a UTF-16 edit'
   const ranges='ranges n = 0 .. n, 0 ..= n\r\n';
   assert.equal(format('ranges n=0..n,0..=n')[0].newText,ranges.replaceAll('\r\n','\n'));
   assert.deepEqual(format(ranges),[]);
+  assert.equal(format('f: .. s,int,string -> ..s,string,int\nf=swap')[0].newText,
+    'f: ..s, int, string -> ..s, string, int\nf = swap\n');
   assert.equal(format('main={x:1}.x; [1,2].[0]')[0].newText,'main = {x: 1}.x; [1, 2].[0]\n');
   assert.equal(format('bump:&int->\nbump r=r.*!+1\nmain=mut x<-0; bump &x')[0].newText,
     'bump: &int ->\nbump r = r.* ! + 1\nmain = mut x <- 0; bump &x\n');
@@ -63,16 +65,16 @@ test('line-end hints show solved stacks in evaluation order and omit empty resul
   const service=new LanguageService(),source='main =\n    1\n    dup\n    +\n    print\n    2; print\n    -- comment\n';
   const doc=service.update(uri,source,1);assert.deepEqual(doc.diagnostics,[]);
   assert.deepEqual(hints(service).map(h=>[h.position,h.label]),[
-    [{line:1,character:5},': ..s int'],
-    [{line:2,character:7},': ..s int int'],
-    [{line:3,character:5},': ..s int'],
+    [{line:1,character:5},': int'],
+    [{line:2,character:7},': int, int'],
+    [{line:3,character:5},': int'],
   ]);
   for(const hint of hints(service)){assert.equal(hint.kind,1);assert.equal(hint.paddingLeft,true);assert.match(hint.tooltip.value,/左が底、右がトップ/);}
-  assert.deepEqual(hints(service,2,2).map(h=>h.label),[': ..s int int']);
+  assert.deepEqual(hints(service,2,2).map(h=>h.label),[': int, int']);
   // Prefix arguments are evaluated before the head; their temporary stacks
   // must not become the final line hint (nor leave one after print).
   service.update(uri,'main = print "Hello"',2);assert.deepEqual(hints(service),[]);
-  service.update(uri,'main = length [1,2]',3);assert.deepEqual(hints(service).map(h=>h.label),[': ..s int']);
+  service.update(uri,'main = length [1,2]',3);assert.deepEqual(hints(service).map(h=>h.label),[': int']);
 });
 
 test('multiline calls show quotation-local stacks and the completed outer stack',()=>{
@@ -80,20 +82,20 @@ test('multiline calls show quotation-local stacks and the completed outer stack'
   const doc=service.update(uri,'main =\n    x <- 1\n    x\n    when True {\n        + 2\n        print $\n    }\n    print',1);
   assert.deepEqual(doc.diagnostics,[]);
   assert.deepEqual(hints(service).map(h=>[h.position.line,h.label]),[
-    [2,': ..s int'],[4,': ..s int'],[5,': ..s int'],[6,': ..s int'],
+    [2,': int'],[4,': int'],[5,': int'],[6,': int'],
   ]);
   service.update(uri,'main =\n    call {\n        1\n    }\n    print',2);
-  assert.deepEqual(hints(service).map(h=>[h.position.line,h.label]),[[2,': ..s int'],[3,': ..s int']]);
+  assert.deepEqual(hints(service).map(h=>[h.position.line,h.label]),[[2,': int'],[3,': int']]);
   service.update(uri,'main =\n    x <- (\n        1\n    )\n    print x',3);
-  assert.deepEqual(hints(service).map(h=>[h.position.line,h.label]),[[2,': ..s int']]);
+  assert.deepEqual(hints(service).map(h=>[h.position.line,h.label]),[[2,': int']]);
 });
 
 test('stack hints retain polymorphic types and later constraints and survive edits',()=>{
   const service=new LanguageService();
   service.update(uri,"keep : 'a -> 'a\nkeep =\n    dup\n    drop\nmain = print (keep 1.5)",1);
-  assert.deepEqual(hints(service).map(h=>h.label),[": ..s 'a 'a",": ..s 'a"]);
+  assert.deepEqual(hints(service).map(h=>h.label),[": 'a, 'a",": 'a"]);
   service.update(uri,'main =\n    1\n    + 2.5\n    print',2);
-  assert.deepEqual(hints(service).map(h=>h.label),[': ..s float',': ..s float']);
+  assert.deepEqual(hints(service).map(h=>h.label),[': float',': float']);
   service.update(uri,'main = unknownName',3);assert.deepEqual(hints(service),[]);
   service.update(uri,'main = "unfinished',4);assert.deepEqual(hints(service),[]);
   service.update(uri,'',5);assert.deepEqual(hints(service),[]);
@@ -103,7 +105,7 @@ test('stack hints retain polymorphic types and later constraints and survive edi
 test('stack hint positions use UTF-16 line ends including comments and CRLF',()=>{
   const service=new LanguageService(),source='main =\r\n    "猫😀" -- text\r\n    print';
   const doc=service.update(uri,source,1);assert.deepEqual(doc.diagnostics,[]);
-  assert.deepEqual(hints(service).map(h=>[h.position,h.label]),[[{line:1,character:source.split('\r\n')[1].length},': ..s string']]);
+  assert.deepEqual(hints(service).map(h=>[h.position,h.label]),[[{line:1,character:source.split('\r\n')[1].length},': string']]);
   assert.equal(service.documents.get(uri).text,source);
 });
 test('hover preserves annotated numeric parameters inside a function while specializing calls',()=>{
@@ -112,7 +114,7 @@ test('hover preserves annotated numeric parameters inside a function while speci
   const doc=service.update(uri,source,1);assert.deepEqual(doc.diagnostics,[]);
   const hover=(line,character)=>service.request('textDocument/hover',{textDocument:{uri},position:{line,character}}).contents.value;
   const body=hover(1,7).split('この項の型')[1];
-  assert.match(body,/num 'a, ord 'a/);assert.match(body,/\.\.s 'a bool/);assert.doesNotMatch(body,/\bint\b/);
+  assert.match(body,/num 'a, ord 'a/);assert.match(body,/\.\.s, 'a, bool/);assert.doesNotMatch(body,/\bint\b/);
   assert.match(hover(3,16).split('この項の型')[1],/float -> .*float/);
   assert.doesNotMatch(hover(0,1),/\bint\b/);
   service.update(uri,'main = print 1',2);
@@ -123,12 +125,12 @@ test('hover shows int for the standard count and its use inside main',()=>{
   const main=`main = read; chars; filter {_ == 'o'}; count; if (% 2 == 0) {"even"} {"odd"}; print`;
   const doc=service.update(uri,main,1);
   assert.deepEqual(doc.diagnostics,[]);
-  assert.equal(doc.program.types.get('main'),'..s -> ..s / {exn, io}');
+  assert.equal(doc.program.types.get('main'),'-> / {exn, io}');
   const hover=word=>service.request('textDocument/hover',{textDocument:{uri},position:{line:0,character:main.indexOf(word)}}).contents.value;
-  assert.match(hover('main'),/main : \.\.s -> \.\.s \/ \{exn, io\}/);
-  assert.match(hover('count').split('この項の型')[0],/-> \.\.s int/);
-  assert.match(hover('count').split('この項の型')[1],/-> \.\.s int/);
-  assert.match(hover('%').split('この項の型')[1],/% : int int -> int/);
+  assert.match(hover('main'),/main : -> \/ \{exn, io\}/);
+  assert.match(hover('count').split('この項の型')[0],/-> int/);
+  assert.match(hover('count').split('この項の型')[1],/-> int/);
+  assert.match(hover('%').split('この項の型')[1],/% : int, int -> int/);
 });
 
 test('hover shows polymorphic definitions and separately instantiated occurrences',()=>{
@@ -148,11 +150,11 @@ test('hover shows polymorphic definitions and separately instantiated occurrence
   assert.match(service.request('textDocument/hover',{textDocument:{uri},position:{line:0,character:1}}).contents.value,/mul 'a/);
   service.update(uri,source.replace('integer : -> int','integer : -> float'),2);
   assert.match(hover(2).split('この項の型')[1],/float/);
-  const borrowed="bump : &int int ->\nbump r n = r.* ! + n\nmain = bump 4 5";
+  const borrowed="bump : &int, int ->\nbump r n = r.* ! + n\nmain = bump 4 5";
   assert.deepEqual(service.update(uri,borrowed,3).diagnostics,[]);
   const call=service.request('textDocument/hover',{textDocument:{uri},position:{line:2,character:8}}).contents.value;
-  assert.match(call.split('この項の型')[0],/&int int ->/);
-  assert.match(call.split('この項の型')[1],/int int -> .*int/);
+  assert.match(call.split('この項の型')[0],/&int, int ->/);
+  assert.match(call.split('この項の型')[1],/int, int -> .*int/);
 });
 test('hover shows local function declarations and instantiations in their lexical scope',()=>{
   const service=new LanguageService();
@@ -176,15 +178,15 @@ test('hover shows local function declarations and instantiations in their lexica
     assert.deepEqual(result?.range,{start:{line,character:start},end:{line,character:start+name.length}});
     return result.contents.value;
   };
-  assert.match(hover(3,'identity'),/定義時の型[\s\S]*identity : \.\.s 'a -> \.\.s 'a/);
+  assert.match(hover(3,'identity'),/定義時の型[\s\S]*identity : 'a -> 'a/);
   for(const [line,type] of [[4,'int'],[5,'string']]){
     const text=hover(line,'identity');
-    assert.match(text,/identity : \.\.s 'a -> \.\.s 'a/);
-    assert.ok(text.includes(`identity : ..s ${type} -> ..s ${type}`));
+    assert.match(text,/identity : 'a -> 'a/);
+    assert.ok(text.includes(`identity : ${type} -> ${type}`));
     assert.ok(text.includes(`'a = ${type}`));
   }
-  assert.match(hover(7,'identity'),/identity : \.\.s int -> \.\.s string/);
-  for(const line of [8,9,10])assert.match(hover(line,'flag'),/flag : \.\.s bool -> \.\.s int/);
+  assert.match(hover(7,'identity'),/identity : int -> string/);
+  for(const line of [8,9,10])assert.match(hover(line,'flag'),/flag : bool -> int/);
 });
 test('hover substitutions retain parameter identity and show structured types',()=>{
   const service=new LanguageService();
@@ -226,6 +228,94 @@ test('UTF-16 edits, syntax recovery, and shadowed names',()=>{
   assert.match(service.request('textDocument/hover',{textDocument:{uri},position:{line:1,character:9}}).contents.value,/foo : 'a/);
 });
 
+test('type errors preserve earlier occurrences and independent definitions',()=>{
+  const service=new LanguageService();
+  const lines=[
+    'inc n = n + 1',
+    'broken n =',
+    '    value <- inc n',
+    '    print value',
+    '    print "😀"; value + "bad"',
+    'dependent = broken 1',
+    'alsoBroken : string -> int',
+    'alsoBroken input = input + 1',
+    'main = inc 2',
+  ];
+  const doc=service.update(uri,lines.join('\n'),1);
+  const errors=doc.diagnostics.filter(d=>d.severity===1);
+  assert.deepEqual(errors.map(d=>d.range),[4,7].map(line=>{
+    const character=lines[line].indexOf('+');
+    return {start:{line,character},end:{line,character:character+1}};
+  }));
+  const hover=(line,word)=>service.request('textDocument/hover',{textDocument:{uri},position:{line,character:lines[line].lastIndexOf(word)}})?.contents.value;
+  assert.match(hover(2,'inc'),/この項の型[\s\S]*int -> .*int/);
+  assert.match(hover(3,'value'),/value : int/);
+  assert.match(hover(7,'input'),/input : string/);
+  assert.match(hover(8,'inc'),/この項の型[\s\S]*int -> .*int/);
+  assert.ok(doc.codeLenses.some(lens=>lens.command.title.startsWith('main :')));
+  assert.ok(doc.inlayHints.some(hint=>hint.position.line===8&&hint.label.includes('int')));
+  assert.ok(!doc.inlayHints.some(hint=>hint.position.line===4||hint.position.line===7));
+  assert.ok(!doc.codeLenses.some(lens=>lens.command.title==='Run'));
+
+  lines[4]='    value + 1';
+  lines[7]='alsoBroken input = length input';
+  const repaired=service.update(uri,lines.join('\n'),2);
+  assert.deepEqual(repaired.diagnostics,[]);
+  assert.ok(repaired.codeLenses.some(lens=>lens.command.title==='Run'));
+  assert.match(hover(5,'broken'),/この項の型/);
+});
+
+test('type diagnostics underline the result term or effectful call that violates its annotation',()=>{
+  const service=new LanguageService();
+  const lines=['wrong : -> int','wrong = True','output : -> / {}','output = print "hello"','typo : -> / {unknownEffect}','typo = nop'];
+  const doc=service.update(uri,lines.join('\n'),1);
+  assert.deepEqual(doc.diagnostics.filter(d=>d.severity===1).map(({range})=>range),[
+    {start:{line:1,character:8},end:{line:1,character:12}},
+    {start:{line:3,character:9},end:{line:3,character:14}},
+    {start:{line:4,character:13},end:{line:4,character:26}},
+  ]);
+});
+
+test('stack diagnostics identify a missing block result and the binding that used its input',()=>{
+  const service=new LanguageService();
+  const source='main = [0, 1, 2]; map {-> x; }';
+  const [missing]=service.update(uri,source,1).diagnostics;
+  const span=(start,length)=>({start:{line:0,character:start},end:{line:0,character:start+length}});
+  assert.deepEqual(missing.range,span(source.indexOf('}'),1));
+  assert.match(missing.message,/`map` must leave 1 value.*leaves 0.*after the binding/);
+  assert.deepEqual(missing.relatedInformation.map(info=>info.location),[
+    {uri,range:span(source.indexOf('map'),3)},
+    {uri,range:span(source.indexOf('->'),4)},
+  ]);
+  assert.match(missing.relatedInformation[1].message,/binding of x takes 1 value off/);
+
+  const [predicate]=service.update(uri,source.replace('map','filter'),2).diagnostics;
+  assert.match(predicate.message,/Expected stack \[bool\]/);
+  const [extra]=service.update(uri,source.replace(' }',' x, x}'),3).diagnostics;
+  assert.match(extra.message,/must leave 1 value.*leaves 2/);
+  const [tooMuchInput]=service.update(uri,source.replace('-> x; ','drop; drop; 0'),4).diagnostics;
+  assert.match(tooMuchInput.message,/needs at least 2 values on entry.*supplies 1/);
+  assert.deepEqual(service.update(uri,source.replace(' }',' x + 1}'),5).diagnostics,[]);
+  const [indented]=service.update(uri,'main =\n  [0,1,2]; map do -> x\n      nop',6).diagnostics;
+  assert.deepEqual(indented.range,{start:{line:2,character:6},end:{line:2,character:9}});
+});
+
+test('stack diagnostics point from an underflow to the term that reduced the current stack',()=>{
+  const service=new LanguageService();
+  const [short]=service.update(uri,'main : -> int\nmain = 1; drop; dup',1).diagnostics;
+  assert.match(short.message,/`dup` needs 1 value.*only 0/);
+  assert.deepEqual(short.range,{start:{line:1,character:16},end:{line:1,character:19}});
+  assert.deepEqual(short.relatedInformation[0].location,{uri,range:{start:{line:1,character:10},end:{line:1,character:14}}});
+
+  const [missing]=service.update(uri,'main : -> int\nmain = nop',2).diagnostics;
+  assert.match(missing.message,/annotation requires 1 value on return.*body leaves 0/);
+  assert.deepEqual(missing.relatedInformation[0].location.range.start,{line:0,character:7});
+
+  const [isolated]=service.update(uri,'main : -> [int]\nmain = 1; drop; [dup]',3).diagnostics;
+  assert.match(isolated.message,/`dup` needs 1 value.*has 0/);
+  assert.equal(isolated.relatedInformation,undefined);
+});
+
 test('variable hover follows bindings, including assignment targets and nested scopes',()=>{
   const service=new LanguageService();
   const doc=service.update(uri,[
@@ -251,9 +341,9 @@ test('stack reference hover shows the selected slot and preserves its spelling',
   const lines=[
     "keep : 'a -> 'a",
     'keep = _',
-    'pick : string int -> string',
+    'pick : string, int -> string',
     'pick = _1; swap; drop',
-    'copySlots : string int -> string int string int',
+    'copySlots : string, int -> string, int, string, int',
     'copySlots = $1, $',
     'captured = "cat", True; {$$1, $$, $$1}; call',
     'moved = "dog", 1.5; {__1, __}; call',
@@ -283,10 +373,10 @@ test('signature lenses show one inferred type per unannotated function',()=>{
   const doc=service.update(uri,source,1);assert.deepEqual(doc.diagnostics,[]);
   const lenses=()=>service.request('textDocument/codeLens',{textDocument:{uri}});
   assert.deepEqual(lenses().map(lens=>[lens.range.start.line,lens.command.title,lens.command.command]),[
-    [2,'flag : ..s bool -> ..s bool',''],
+    [2,'flag : bool -> bool',''],
     [4,'Run','nyanco.runFile'],
-    [4,'main : ..s -> ..s / {io}',''],
-    [5,"local : ..s 'a -> ..s 'a",''],
+    [4,'main : -> / {io}',''],
+    [5,"local : 'a -> 'a",''],
   ]);
   assert.deepEqual(lenses().find(lens=>lens.command.title==='Run').command.arguments,[uri]);
   service.update(uri,'main : -> int\nmain = 1',2);
@@ -324,14 +414,14 @@ test('stdio lifecycle, fragmented Unicode frames, updates, and shutdown',{timeou
   send('textDocument/didOpen',{textDocument:{uri,version:1,languageId:'nyanco',text:'main = "猫😀"'}});
   assert.deepEqual((await next()).params.diagnostics,[]);
   send('textDocument/inlayHint',{textDocument:{uri},range:{start:{line:0,character:0},end:{line:1,character:0}}},10);
-  assert.deepEqual((await next()).result.map(h=>[h.position,h.label]),[[{line:0,character:'main = "猫😀"'.length},': ..s string']]);
+  assert.deepEqual((await next()).result.map(h=>[h.position,h.label]),[[{line:0,character:'main = "猫😀"'.length},': string']]);
   send('textDocument/formatting',{textDocument:{uri},options:{tabSize:2,insertSpaces:true,insertFinalNewline:true}},12);
   assert.deepEqual((await next()).result,[{
     range:{start:{line:0,character:0},end:{line:0,character:'main = "猫😀"'.length}},
     newText:'main = "猫😀"\n'
   }]);
   send('textDocument/codeLens',{textDocument:{uri}},11);
-  assert.deepEqual((await next()).result.map(lens=>lens.command.title),['Run','main : ..s -> ..s string']);
+  assert.deepEqual((await next()).result.map(lens=>lens.command.title),['Run','main : -> string']);
   send('textDocument/didChange',{textDocument:{uri,version:2},contentChanges:[{text:'main = unknownName'}]});
   assert.equal((await next()).params.diagnostics[0].severity,1);
   send('textDocument/didChange',{textDocument:{uri,version:3},contentChanges:[{range:{start:{line:0,character:7},end:{line:0,character:18}},text:'1'}]});

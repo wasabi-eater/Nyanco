@@ -25,9 +25,9 @@ instance ord ticket where
   (>) (Ticket a _) (Ticket b _) = a > b
   (>=) (Ticket a _) (Ticket b _) = a >= b
 data wrapped 'a = Wrapped ['a] deriving show, eq, hash, ord
-same : eq 'a => 'a 'a -> bool
+same : eq 'a => 'a, 'a -> bool
 same = ==
-less : ord 'a => 'a 'a -> bool
+less : ord 'a => 'a, 'a -> bool
 less = <
 compareRest a b = (a with x = 0) == (b with x = 0)
 main =
@@ -67,7 +67,7 @@ test('eq constraints reject quotations and non-derived ADTs, including nested va
   const vm=new VM();assert.match(vm.infer('=='),/eq 'a/);assert.match(vm.infer('/='),/eq 'a/);
   for(const expr of ['{1} == {1}','[{1}] == [{1}]','{f: {1}} == {f: {1}}','Some {1} == Some {1}','[0: {1}] == [0: {1}]','fromYield {yield 1} == fromYield {yield 1}'])assert.throws(()=>vm.infer(expr),/eq/);
   assert.throws(()=>compile('data foo = Foo\nmain = Foo == Foo'),/eq/);
-  assert.throws(()=>compile("same : 'a 'a -> bool\nsame = =="),/eq/);
+  assert.throws(()=>compile("same : 'a, 'a -> bool\nsame = =="),/eq/);
   assert.throws(()=>compile('data bad = Bad {-> int} deriving eq'),/eq/);
   assert.throws(()=>compile('data bad = Bad {-> int} deriving hash'),/hash/);
   assert.throws(()=>compile('data bad = Bad {-> int} deriving eq, ord'),/eq|ord/);
@@ -87,7 +87,7 @@ main = f 1; Phantom == Phantom`);
   assert.match(p.types.get('f'),/hash/);assert.doesNotMatch(p.types.get('f'),/eq 'a/);
   assert.deepEqual(new VM(p).evaluate('main'),[true,true]);
   const multi=compile(`class evidence 'a 'b where
-  witness : 'a 'b -> bool
+  witness : 'a, 'b -> bool
 instance evidence int string where
   witness _ _ = True
 data box 'a 'b = Box 'a 'b

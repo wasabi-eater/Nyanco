@@ -28,7 +28,7 @@ export function installRevInstances(definitions,add) {
       if(name==='eq'||name==='ord'){
         const comparison=name==='ord'?`b ${method} a`:`a ${method} b`;
         add(implementation,['left','right'],`left; -> Rev a; right; -> Rev b; ${comparison}`,
-          `${name} 'a => ${wrapped} ${wrapped} -> bool / {}`);
+          `${name} 'a => ${wrapped}, ${wrapped} -> bool / {}`);
       }else{
         const body=name==='hash'?'hash a':'"(Rev " ++ show a ++ ")"';
         add(implementation,['value'],`value; -> Rev a; ${body}`,

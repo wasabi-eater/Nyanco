@@ -9,7 +9,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {spawnSync} from 'node:child_process';
 const run=source=>new VM({...compile(source),warning:()=>{}}).evaluate('main');
-const bump='bump : &int int ->\nbump r n = r.* ! + n\n';
+const bump='bump : &int, int ->\nbump r n = r.* ! + n\n';
 
 test('explicit effect variables are universally checked; calls can still instantiate them',()=>{
  const apply="f : {-> / {| 'e}} -> / {| 'e}\nf q = call q\n";
@@ -29,9 +29,9 @@ test('explicit effect variables are universally checked; calls can still instant
 });
 
 test('mutable borrows support callbacks, polymorphic helpers and nested reborrowing',()=>{
- const source=bump+`adjust : &int int -> int / {}
+ const source=bump+`adjust : &int, int -> int / {}
 adjust r n = when True {bump r n}; bump &r 2; r.*
-fill : &'a 'a ->
+fill : &'a, 'a ->
 fill r value = value ->> r.*
 readTwice : &int -> [int]
 readTwice r = toVector (map [1,2] {drop; r.*})
@@ -43,13 +43,13 @@ main =
     fill "first" "second"
 `;
  assert.deepEqual(run(source),[15,15,27,27,[1,1],'second']);
- assert.match(compile(source).types.get('adjust'),/&int int -> .*int/);
+ assert.match(compile(source).types.get('adjust'),/&int, int -> .*int/);
 });
 
 test('exclusivity covers aliases, existing closures and functions with global mutable captures',()=>{
  assert.throws(()=>compile(bump+'main = mut x <- 0; bump &x x'),/borrowed/);
  assert.throws(()=>compile(bump+'mut x <- 0\nreadX : -> int / {}\nreadX = x\nmain = bump &x readX'),/borrowed/);
- const two='two : &int &int ->\ntwo a b = nop\n';
+ const two='two : &int, &int ->\ntwo a b = nop\n';
  assert.throws(()=>compile(two+'main = mut x <- 0; two &x &x'),/borrowed/);
  assert.throws(()=>compile(two+'f : &int ->\nf r = two r r'),/same mutable reference/);
  assert.throws(()=>compile(two+'f : &int ->\nf r = two &r r'),/suspended/);

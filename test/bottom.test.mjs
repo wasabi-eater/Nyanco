@@ -6,7 +6,7 @@ const run=body=>new VM(compile(header+'main = '+body)).evaluate('main');
 const h='{fail: {-> message k; 42}}';
 test('bottom effects and functions infer non-returning stack effects',()=>{
   const p=compile(header+'die : string -> !\ndie = fail\nf = "bad" die');
-  assert.equal(p.types.get('fail'),'..s string -> ! / {fail}');assert.equal(p.types.get('die'),'..s string -> ! / {fail}');assert.equal(p.types.get('f'),'..s -> ! / {fail}');
+  assert.equal(p.types.get('fail'),'string -> ! / {fail}');assert.equal(p.types.get('die'),'string -> ! / {fail}');assert.equal(p.types.get('f'),'-> ! / {fail}');
   assert.deepEqual(new VM(p).evaluate(`99 {f} ${h} handle`),[99,42]);
   assert.throws(()=>new VM(p).evaluate('f'),/Unhandled effect: fail/);
 });

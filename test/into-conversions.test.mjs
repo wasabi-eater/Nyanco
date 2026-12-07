@@ -29,7 +29,7 @@ asFloat = fromInt
 floats : [int] -> [float] / {exn}
 floats xs = vmap xs {from}
 class pair 'a 'b where
-  pairText : 'a 'b -> string
+  pairText : 'a, 'b -> string
 instance pair int int where
   pairText a b = "both ints"
 instance pair int string where
@@ -56,18 +56,18 @@ boxed : box int -> box float / {exn}
 boxed = from
 class pairing 'a 'b where
   type combined
-  combine : 'a 'b -> combined
+  combine : 'a, 'b -> combined
 class pairing 'a 'b => joined 'a 'b where
 instance joined byte float where
   combined : string
   combine a b = "combined"
-combineJoined : joined 'a 'b 'c => 'a 'b -> 'c
+combineJoined : joined 'a 'b 'c => 'a, 'b -> 'c
 combineJoined = combine
 class show 'a => shown 'a 'b where
-  describe : 'a 'b -> string
+  describe : 'a, 'b -> string
 instance shown int string where
   describe a b = show a
-renderShown : shown 'a 'b => 'a 'b -> string
+renderShown : shown 'a 'b => 'a, 'b -> string
 renderShown a b = show a
 main =
   print (boxed (Box 14)); print (combineJoined (toByte 15) 1.0); print (renderShown 16 "unused");
@@ -116,7 +116,7 @@ bad = from`),/No instance/);
  assert.throws(()=>compile(`instance into 'a float where
   from x = 0.0`),/already exists/);
  assert.throws(()=>compile(`class pair 'a 'b where
-  pairText : 'a 'b -> string
+  pairText : 'a, 'b -> string
 f : pair 'a int => 'a -> string
 f = pairText _ "x"`),/Missing constraint/);
 });
