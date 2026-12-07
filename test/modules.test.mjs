@@ -328,3 +328,42 @@ test('server publishes errors in sibling files at their source and clears them a
  assert.deepEqual(messages.filter(m=>m.params?.uri===helperURI).at(-1).params.diagnostics,[]);
  input.destroy();output.destroy();
 }));
+
+test('editor reuses a module check and refreshes its dependents on overlay changes',()=>fixture({
+ 'app/main.nyan':'import "../lib"\nmain = lib.value',
+ 'app/helper.nyan':'helper x = dup x',
+ 'lib/api.nyan':'pub value : -> int\nvalue = 1',
+ 'other/main.nyan':'main = True',
+},dir=>{
+ const service=new LanguageService(),uri=file=>pathToFileURL(join(dir,file)).href;
+ const open=file=>service.update(uri(file),readFileSync(join(dir,file),'utf8'),1);
+ const mainURI=uri('app/main.nyan'),helperURI=uri('app/helper.nyan');
+ open('app/main.nyan');open('app/helper.nyan');open('other/main.nyan');
+ const other=service.documents.get(uri('other/main.nyan'));
+ assert.equal(service.documents.get(mainURI).program.types.get('main'),'-> int');
+ const libURI=uri('lib/api.nyan');
+ service.update(libURI,'pub value : -> string\nvalue = "hello"',1);
+ const main=service.documents.get(mainURI),helper=service.documents.get(helperURI);
+ assert.strictEqual(main.program,helper.program);
+ assert.strictEqual(service.documents.get(other.uri),other);
+ assert.equal(main.program.types.get('main'),'-> string');
+ assert.match(service.request('textDocument/hover',{textDocument:{uri:helperURI},position:{line:0,character:12}}).contents.value,/dup/);
+ assert.match(service.request('textDocument/hover',{textDocument:{uri:mainURI},position:{line:1,character:12}}).contents.value,/-> string/);
+ service.close(libURI);
+ assert.equal(service.documents.get(mainURI).program.types.get('main'),'-> int');
+ assert.strictEqual(service.documents.get(other.uri),other);
+}));
+
+test('file creation refreshes importers even when the dependency was missing',()=>fixture({
+ 'app/main.nyan':'import "../lib"\nmain = lib.value',
+ 'other/main.nyan':'main = True',
+},(dir,put)=>{
+ const service=new LanguageService(),uri=file=>pathToFileURL(join(dir,file)).href;
+ const main=service.update(uri('app/main.nyan'),readFileSync(join(dir,'app/main.nyan'),'utf8'),1);
+ const other=service.update(uri('other/main.nyan'),'main = True',1);
+ assert.match(main.diagnostics[0].message,/Module directory does not exist/);
+ service.filesChanged([{uri:pathToFileURL(put('lib/api.nyan','pub value : -> int\nvalue = 1')).href,type:1}]);
+ assert.deepEqual(service.documents.get(main.uri).diagnostics,[]);
+ assert.equal(service.documents.get(main.uri).program.types.get('main'),'-> int');
+ assert.strictEqual(service.documents.get(other.uri),other);
+}));

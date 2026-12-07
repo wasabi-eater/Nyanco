@@ -1165,7 +1165,7 @@ function checkBorrowEscape(type,env,token) {
 }
 
 class Inference {
-  constructor() { this.effectSink=effects();this.functions=builtinSchemes(); this.globals=new Map(); this.cells=new Map(); this.bindings=new Map(); this.replacements=new Map();this.localFunctions=new Map();this.activeLoans=new Map();this.suspendedLoans=new Set();this.nextBorrowBinding=0; }
+  constructor(functions=builtinSchemes()) { this.effectSink=effects();this.functions=functions; this.globals=new Map(); this.cells=new Map(); this.bindings=new Map(); this.replacements=new Map();this.localFunctions=new Map();this.activeLoans=new Map();this.suspendedLoans=new Set();this.nextBorrowBinding=0; }
   borrowBinding() { return `@borrow${this.nextBorrowBinding++}`; }
   application(node) {
     const [head,...args]=node.body;
@@ -1279,8 +1279,8 @@ class Inference {
         return detachedFunctions.get(name);
       }
     };
-    const trial=new Inference();
-    Object.assign(trial,{definitions:this.definitions,functions,unavailable:this.unavailable,constructors:this.constructors,
+    const trial=new Inference(functions);
+    Object.assign(trial,{definitions:this.definitions,unavailable:this.unavailable,constructors:this.constructors,
       dataTypes:this.dataTypes,effects:this.effects,probingIndexUpdate:true});
     const scope=new Map([...env].map(([name,scheme])=>[name,detach(scheme)]));
     const item=variable(),input=push(EMPTY,item);
@@ -2232,11 +2232,11 @@ function castInfo(definitions,node,effect){
  return {target:target||node.value,destination:args[1].name,types:args};
 }
 function executionTypes(base,definitions) {
-  const hostTypes=new WeakMap();
-  const activate=()=>{activeClasses=base.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();activeEffects=base.effects;activeFamilies=effectFamilies(activeEffects);};
+  const hostTypes=new WeakMap(),families=effectFamilies(base.effects);
+  const activate=()=>{activeClasses=base.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();activeEffects=base.effects;activeFamilies=families;};
   function fresh() {
-    activate();const inf=new Inference();
-    Object.assign(inf,{definitions,functions:base.functions,unavailable:base.unavailable,globals:base.globals,constructors:base.constructors,dataTypes:base.dataTypes,effects:base.effects,trace:new Map(),quotations:new Map(),hostTypes});return inf;
+    activate();const inf=new Inference(base.functions);
+    Object.assign(inf,{definitions,unavailable:base.unavailable,globals:base.globals,constructors:base.constructors,dataTypes:base.dataTypes,effects:base.effects,trace:new Map(),quotations:new Map(),hostTypes});return inf;
   }
   function target(node,effect) {
     activate();const method=definitions.methods.get(node.value);if(method.specialCast)return castInfo(definitions,node,effect).target;let type=prune(effect?.dispatchType||variable());if(type.numericLiterals){unify(type,INT,node);type=prune(type);}
@@ -2250,6 +2250,11 @@ function executionTypes(base,definitions) {
   const clauses=new WeakMap();
   function clause(c,effect) {
     const key=formatTypeKey(effect);if(clauses.get(c)?.has(key))return clauses.get(c).get(key);
+    const trace=traceClause(c,effect);
+    if(!clauses.has(c))clauses.set(c,new Map());clauses.get(c).set(key,trace);
+    return trace;
+  }
+  function traceClause(c,effect) {
     const inf=fresh(),env=new Map(base.globals),args=[];
     effect=instantiate(generalize(effect));
     const signatureVariables=free(effect);
@@ -2260,7 +2265,6 @@ function executionTypes(base,definitions) {
     const output=inf.sequence(c.body,input,env);unify(output,effect.output,c.token);specializeEffects(inf.effectSink,effect.effects,c.token);
     inf.trace.enclosingType=effect;
     inf.trace.signatureVariables=new Set([...signatureVariables].map(prune));
-    if(!clauses.has(c))clauses.set(c,new Map());clauses.get(c).set(key,inf.trace);
     return inf.trace;
   }
   function partialClause(c,clauses) {
@@ -2328,7 +2332,7 @@ function executionTypes(base,definitions) {
       }
     }
   }
-  return {trace:base.trace,castInfo:(node,effect)=>{activate();return castInfo(definitions,node,effect);},target,clause,partialClause,argumentsPlan,local,runtimeCall,validate,observe};
+  return {activate,trace:base.trace,castInfo:(node,effect)=>{activate();return castInfo(definitions,node,effect);},target,clause,traceClause,partialClause,argumentsPlan,local,runtimeCall,validate,observe};
 }
 export function inferExpression(nodes,definitions=new Map(),globals=new Map(),initialized=false) {
   const inference=prepare(definitions,globals,initialized),input=row();
@@ -2344,8 +2348,8 @@ export function loweringTypes(definitions) {
   const base=prepare(definitions,new Map());
   function analyze(nodes,input,env,blockLabel=null) {
     activeClasses=base.classes;activeDataTypes=definitions.dataTypes||new Map();activeModuleEffects=definitions.moduleEffects||new Map();activeEffects=base.effects;activeFamilies=effectFamilies(activeEffects);
-    const inference=new Inference();
-    inference.definitions=definitions;inference.functions=base.functions;inference.globals=base.globals;inference.constructors=base.constructors;inference.dataTypes=base.dataTypes;
+    const inference=new Inference(base.functions);
+    inference.definitions=definitions;inference.globals=base.globals;inference.constructors=base.constructors;inference.dataTypes=base.dataTypes;
     inference.effects=base.effects;inference.trace=new Map();
     const type=blockLabel?inference.labeledBlock(nodes,input,env,blockLabel,nodes[0]):null;
     const output=type?type.output:inference.sequence(nodes,input,env);
@@ -2359,14 +2363,29 @@ export function loweringTypes(definitions) {
 // checked clause analysis so surrounding arguments and results constrain calls.
 export function occurrenceTypes(definitions,file,editor=null) {
   const result=new Map();
-  const recovered=editor&&recoverDefinitions(definitions);
-  const base=recovered?.base;
-  if(recovered&&!base){
+  const recover=()=>{
+    const recovered=recoverDefinitions(definitions),base=recovered.base;
+    const types=base&&definitionTypes(definitions,base,recovered.recovery.unavailable);
+    return {recovered,types,info:base&&executionTypes(base,definitions)};
+  };
+  const analysis=editor&&(editor.analysis??=recover()),recovered=analysis?.recovered;
+  if(recovered){
     editor.errors=recovered.failures.map(({error})=>error);
-    return result;
+    if(!recovered.base)return result;
+    editor.types=analysis.types;
   }
-  const info=base?{...executionTypes(base,definitions),functions:base.functions}:loweringTypes(definitions);
-  if(base)editor.types=definitionTypes(definitions,base,recovered.recovery.unavailable);
+  const base=recovered?.base||prepare(definitions,new Map());
+  const info=analysis?.info||executionTypes(base,definitions),deferred=new Map();
+  info.activate();
+  result.resolve=key=>{
+    const render=deferred.get(key);
+    if(render){deferred.delete(key);info.activate();render();}
+  };
+  const presentation=(fields,render)=>{
+    if(!editor?.deferPresentation)return {...fields,type:render()};
+    let type;
+    return {...fields,get type(){if(render){info.activate();type=render();render=null;}return type;}};
+  };
   result.substitutions=new Map();
   result.variables=new Map();
   result.localTypes=new Map();
@@ -2383,10 +2402,12 @@ export function occurrenceTypes(definitions,file,editor=null) {
     defaultNumericLiterals(variables,undefined,trace.signatureVariables);
     for(const [node,t] of trace){
       const save=(token,effect,local)=>{
-        if(effect&&token.file===file){
-          const key=`${token.line}:${token.col}`,actual=instantiate(generalize(effect),false,null,false);
+        if(!effect||token.file!==file)return;
+        const key=`${token.line}:${token.col}`;
+        const render=()=>{
+          const actual=instantiate(generalize(effect),false,null,false);
           const actualNames=new Map();result.set(key,formatType(actual,{names:actualNames,defaultNumbers:false}));
-          const scheme=local||info.functions.get(token.value);
+          const scheme=local||base.functions.get(token.value);
           if(scheme){
             const originalNames=new Map(),bindings=new Map();
             const definition=formatType(scheme.type,{names:originalNames,defaultNumbers:!local});
@@ -2405,7 +2426,9 @@ export function occurrenceTypes(definitions,file,editor=null) {
               result.substitutions.set(key,substitutions);
             }catch{} // Keep the occurrence type if no matching scheme is available.
           }
-        }
+        };
+        if(editor?.deferPresentation)deferred.set(key,render);
+        else render();
       };
       const local=node.kind==='word'?t.env.get(node.value):null;
       save(node,t.effect,local?.callable?local:null);
@@ -2414,13 +2437,17 @@ export function occurrenceTypes(definitions,file,editor=null) {
     }
     // Emit complete sequence terms, rather than the isolated operand stacks
     // used to check infix expressions or the arguments of a prefix call.
-    const names=new Map();
-    if(trace.enclosingType)formatType(trace.enclosingType,{names,defaultNumbers:false});
+    const enclosingType=trace.enclosingType;
+    let names;
+    const namesForTrace=()=>{
+      if(names)return names;
+      names=new Map();
+      if(enclosingType)formatType(enclosingType,{names,defaultNumbers:false});
+      return names;
+    };
     for(const [token,type] of trace.variableTypes||[]){
       if(token.file!==file)continue;
-      result.variables.set(`${token.line}:${token.col}`,{
-        token,type:formatType(push(EMPTY,type),{variableNames:names,defaultNumbers:false})
-      });
+      result.variables.set(`${token.line}:${token.col}`,presentation({token},()=>formatType(push(EMPTY,type),{variableNames:namesForTrace(),defaultNumbers:false})));
     }
     for(const [token,t] of trace){
       if(token.file!==file||token.kind!=='local-function')continue;
@@ -2444,8 +2471,11 @@ export function occurrenceTypes(definitions,file,editor=null) {
       if(emit&&output&&node.file===file&&!['capture','missing'].includes(node.kind)){
         const type=prune(output);
         // An unconstrained row alone has no known stack elements to display.
-        const tail=stackTail(type),hideStackTail=['var','rigid'].includes(tail.tag)&&!names.has(tail);
-        result.stacks.push({node,sequence:sequenceID,type:['empty','var','rigid'].includes(type.tag)||isBottom(type)?null:formatType(output,{variableNames:names,showConstraints:false,defaultNumbers:false,hideStackTail})});
+        result.stacks.push(presentation({node,sequence:sequenceID},()=>{
+          if(['empty','var','rigid'].includes(type.tag)||isBottom(type))return null;
+          const names=namesForTrace(),tail=stackTail(type),hideStackTail=['var','rigid'].includes(tail.tag)&&!names.has(tail);
+          return formatType(output,{variableNames:names,showConstraints:false,defaultNumbers:false,hideStackTail});
+        }));
       }
     };
     sequence(nodes);
@@ -2454,8 +2484,8 @@ export function occurrenceTypes(definitions,file,editor=null) {
   for(const [name,clauses] of definitions){
     if(recovered?.recovery.unavailable.has(name))continue;
     if(!clauses.some(c=>c.token?.file===file))continue;
-    const scheme=info.functions.get(name);if(!scheme)continue;
-    for(const c of clauses)if(c.token?.file===file)collect(info.clause(c,instantiate(scheme)),[...c.guard||[],...c.body]);
+    const scheme=base.functions.get(name);if(!scheme)continue;
+    for(const c of clauses)if(c.token?.file===file)collect(info.traceClause(c,instantiate(scheme)),[...c.guard||[],...c.body]);
   }
   if(recovered){
     const refinements=new Map();

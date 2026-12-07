@@ -52,7 +52,7 @@ export function standardTokens(source,file='<input>'){
 // Modules are linked as one checked program. Each dependency's declarations get
 // unique identifiers before parsing, so private helpers retain lexical access
 // without becoming names that an importing source can resolve.
-export function compileModule(entry,{overlays=new Map(),previous=new Map(),globals=new Map(),checkTypes=true,uriFiles=false}={}){
+export function compileModule(entry,{overlays=new Map(),previous=new Map(),globals=new Map(),checkTypes=true,uriFiles=false,dependencyDirectories}={}){
   entry=pathOf(entry);const rootDir=statDirectory(entry)?entry:dirname(entry);
   const edits=new Map([...overlays].map(([file,text])=>[key(pathOf(file)),text]));
   if(!statDirectory(entry)&&!existsSync(entry)&&!edits.has(key(entry)))throw new Error('Source file does not exist: '+entry);
@@ -60,9 +60,16 @@ export function compileModule(entry,{overlays=new Map(),previous=new Map(),globa
   const prelude=standardModule('std.prelude');
   const fileName=file=>uriFiles?pathToFileURL(file).href:file;
   const read=file=>edits.get(key(file))??readFileSync(file,'utf8');
-  const canonical=dir=>{try{return realpathSync(dir);}catch{throw new Error('Module directory does not exist: '+dir);}};
+  const canonicalDirectories=new Map();
+  const canonical=dir=>{
+    if(canonicalDirectories.has(dir))return canonicalDirectories.get(dir);
+    try{const path=realpathSync(dir);canonicalDirectories.set(dir,path);return path;}
+    catch{throw new Error('Module directory does not exist: '+dir);}
+  };
   function load(dir,from){
+    dependencyDirectories?.add(dir);
     dir=canonical(dir);if(!statDirectory(dir))fail('Import requires a directory: '+dir,from);const id=key(dir);
+    dependencyDirectories?.add(dir);
     if(loading.includes(id))fail('Cyclic module import: '+[...loading,id].map(p=>basename(p)).join(' -> '),from);
     if(modules.has(id))return modules.get(id);
     const prefix=id===key(canonical(rootDir))?'':'nyancoModule'+createHash('sha256').update(id).digest('hex').slice(0,12)+'_';
