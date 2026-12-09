@@ -31,7 +31,7 @@ main =
  print (#({x: 5}, True) with 0.x ! show)`;
 const run=s=>{const p=compile(s),output=[],vm=new VM({...p,output:s=>output.push(s)});vm.evaluate('main');return {p,output};};
 test('short with updates cover index, field, tuple, nested paths and mutable binding',()=>{
-  assert.deepEqual(run(source).output,['[1: [7]]','[1: [], 2: []]','{x: {y: [1, 2, 13]}}','#(1 "hello")','[1, 2]','{x: 2, y: 10}','{x: 14}','{x: 5}','[0: [1, 2, 3]]','{keep: True, x: "changed"}','{keep: True, x: 1}','{keep: True, x: "2"}','#("3" True)','{keep: "ok", x: #("nested" True)}','#({x: "5"} True)']);
+  assert.deepEqual(run(source).output,['[1: [7]]','[1: [], 2: []]','{x: {y: [1, 2, 13]}}','#(1, "hello")','[1, 2]','{x: 2, y: 10}','{x: 14}','{x: 5}','[0: [1, 2, 3]]','{keep: True, x: "changed"}','{keep: True, x: 1}','{keep: True, x: "2"}','#("3", True)','{keep: "ok", x: #("nested", True)}','#({x: "5"}, True)']);
   const {p}=run('{x: 1} with x = 3 -> r\nmain = print r');assert.ok(p.definitions.initializers.length);
   for(const s of ['main = [1] with [0] =','main = [1] with [0]','main = {x: 1} with {x = 2, y =}','main = [1] with [0] ! -> x'])assert.throws(()=>compile(s));
 });

@@ -69,7 +69,7 @@ main =
 
 test('dictionary literals, conditional updates and grouping streams work together',()=>{
   const {output}=run(source);
-  assert.deepEqual(output.slice(0,13),['[[0, 1, 2], [1, 2, 3]]','[[0, 1, 2], [3]]','[#(True [1, 2]), #(False [-1, -2]), #(True [3])]','[0: [0, 2], 1: [1, 3]]','[:]','[]','[]','[]','[[1, 2]]','[[0, 1, 2], [1, 2, 3]]','[0: 1, 2: 3]','[:]','a']);
+  assert.deepEqual(output.slice(0,13),['[[0, 1, 2], [1, 2, 3]]','[[0, 1, 2], [3]]','[#(True, [1, 2]), #(False, [-1, -2]), #(True, [3])]','[0: [0, 2], 1: [1, 3]]','[:]','[]','[]','[]','[[1, 2]]','[[0, 1, 2], [1, 2, 3]]','[0: 1, 2: 3]','[:]','a']);
   assert.deepEqual(output.slice(13,28),['(Some "b")','None','None','[0: "b", 1: "c"]','[0: 10]','[0: 12]','[0: 10, 1: 99]','[0: 10]','[0: 10, 1: 42]','[0: 10]','[3, 2]','{d: [0: [1, 7]]}','{d: [0: [1, 2]]}','0','0']);
   assert.deepEqual(output.slice(-6),['[0: [1, 2]]','(Some [1, 2])','[]','[1: [1], 0: [2]]','[9: [42]]','[[1, 2]]']);
 });
@@ -81,20 +81,20 @@ test('typing, saved values and short-circuiting traversal remain sound',()=>{
   assert.deepEqual(run('main = [0: \"a\", 1: \"b\"] == [1: \"b\", 0: \"a\"]').stack,[true]);
   const vm=new VM({warning:()=>{}});vm.evaluate('[0: 10] -> d');assert.equal(format(vm.evaluate('d.[0]')[0]),'10');
   vm.evaluate('chunks [1,2,3] 2 -> cs');assert.equal(format(vm.evaluate('toVector cs')[0]),'[[1, 2], [3]]');assert.equal(format(vm.evaluate('toVector cs')[0]),'[[1, 2], [3]]');
-  vm.evaluate('chunkBy [1,2,-1] {>= 0} -> gs');assert.equal(format(vm.evaluate('map gs {-> #(key, group); #(key, toVector group)}; toVector')[0]),'[#(True [1, 2]), #(False [-1])]');
+  vm.evaluate('chunkBy [1,2,-1] {>= 0} -> gs');assert.equal(format(vm.evaluate('map gs {-> #(key, group); #(key, toVector group)}; toVector')[0]),'[#(True, [1, 2]), #(False, [-1])]');
   const {stack}=run('main = 0 -> mut n; fromYield {n ! + 1; yield 1; n ! + 1; yield 2; n ! + 100; yield 3} -> xs; nth (chunks xs 2) 0; n');assert.deepEqual(stack,[{kind:'adt',typeName:'option',constructor:'Some',fields:[[1,2]]},2]);
 });
 test('chunkBy exposes keys and replayable groups while keeping traversal lazy',()=>{
  const {output}=run(keyedGroups+'main = checkKeyedGroups');
  assert.deepEqual(output,[
-  '[]','[#(True [7])]',
-  '[#(1 ["a", "b"]), #(2 ["cc", "dd"]), #(1 ["e"])]',
-  '[#(#(1 "key") [1]), #(#(0 "key") [2]), #(#(1 "key") [3])]',
+  '[]','[#(True, [7])]',
+  '[#(1, ["a", "b"]), #(2, ["cc", "dd"]), #(1, ["e"])]',
+  '[#(#(1, "key"), [1]), #(#(0, "key"), [2]), #(#(1, "key"), [3])]',
   '0','5',
-  '[#(1 [1, 1]), #(2 [2, 2]), #(1 [1])]',
-  '[#(1 [1, 1]), #(2 [2, 2]), #(1 [1])]',
-  '[#("1" [1, 1]), #("2" [2])]',
-  '[#(1 [1, 1])]'
+  '[#(1, [1, 1]), #(2, [2, 2]), #(1, [1])]',
+  '[#(1, [1, 1]), #(2, [2, 2]), #(1, [1])]',
+  '[#("1", [1, 1]), #("2", [2])]',
+  '[#(1, [1, 1])]'
  ]);
  assert.match(compile('groups = chunkBy').types.get('groups'),/stream #\('/);
  const vm=new VM({warning:()=>{}});

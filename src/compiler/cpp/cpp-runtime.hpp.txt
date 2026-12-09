@@ -855,7 +855,7 @@ std::string showPairVector(const Ptr<VectorBase>& source, const First& showFirst
         if (text.size() > 1) text += ", ";
         text += "#(";
         text += showFirst(a);
-        text += " ";
+        text += ", ";
         text += showSecond(b);
         text += ")";
     };
@@ -932,7 +932,7 @@ inline std::string show(const Value& v) {
     if (is<Ptr<VectorBase>>(v)) return "[" + shown(as<Ptr<VectorBase>>(v)->items(), ", ") + "]";
 // @end-runtime
 // @if-runtime Tuple
-    if (is<Ptr<Tuple>>(v)) return "#(" + shown(as<Ptr<Tuple>>(v)->boxedTupleItems(), " ") + ")";
+    if (is<Ptr<Tuple>>(v)) return "#(" + shown(as<Ptr<Tuple>>(v)->boxedTupleItems(), ", ") + ")";
 // @end-runtime
 // @if-runtime Record
     if (is<Ptr<Record>>(v)) {

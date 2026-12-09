@@ -152,7 +152,7 @@ const belowPairs=`pairs =
     yield #(x, y)
   }
 `;
-const pairsOutput='[#(1 2), #(1 3), #(2 1), #(2 3)]';
+const pairsOutput='[#(1, 2), #(1, 3), #(2, 1), #(2, 3)]';
 
 test('below nests continuations and stops at the current block boundary',()=>{
   const source=belowPairs+`effect ask : -> int

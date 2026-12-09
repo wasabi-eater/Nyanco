@@ -492,7 +492,7 @@ export function transpileDirect(program,{expression='main',showStack=false,entry
     else if(type.tag==='list')ctx.lines.push(`parts:=[]string{};for _,v:=range value.([]any){parts=append(parts,${showFunction(type.item)}(m,v))};return "["+strings.Join(parts,", ")+"]"`);
     else if(type.tag==='tuple'){
       const ts=[...type.items];let tail=T.prune(type.tail);while(tail.tag==='tuple-tail'){ts.push(...tail.items);tail=T.prune(tail.tail);}
-      ctx.lines.push(`items:=value.(*Tuple).items;_=items;return "#("+strings.Join([]string{${ts.map((t,i)=>`${showFunction(t)}(m,items[${i}])`).join(',')}}," ")+")"`);
+      ctx.lines.push(`items:=value.(*Tuple).items;_=items;return "#("+strings.Join([]string{${ts.map((t,i)=>`${showFunction(t)}(m,items[${i}])`).join(',')}},", ")+")"`);
     }else if(type.tag==='record'){
       const fields=new Map();let row=T.prune(type.row);while(row.tag==='record-row'){for(const [k,v] of row.fields)fields.set(k,v);row=T.prune(row.tail);}
       const cases=[...fields].map(([k,v])=>`case ${str(k)}:shown=${showFunction(v)}(m,r.fields[k])`).join(';');

@@ -5,7 +5,7 @@ const run=s=>new VM().evaluate(s);
 test('tuple literals have heterogeneous elements, empty and singleton forms',()=>{
   const vm=new VM(compile('a : #(int string [int])\na = #(0 "Hoge" [])'));
   assert.deepEqual(vm.evaluate('a.0; a.1; a.2'),[0,'Hoge',[]]);
-  assert.equal(format(run('#(); #(1); #(1 "x" [2])')),'[#(), #(1), #(1 "x" [2])]');
+  assert.equal(format(run('#(); #(1); #(1 "x" [2])')),'[#(), #(1), #(1, "x", [2])]');
   assert.deepEqual(run('#(1.5 2).0'),[1.5]);
   assert.deepEqual(run('#(#(1 "nested") {x: 3}).0.1; #({x: 3}).0.x'),['nested',3]);
   assert.deepEqual(run('1.5; 1..3'),[1.5,{kind:'range',start:1,end:3,inclusive:false}]);
@@ -19,8 +19,8 @@ test('tuple index functions infer prefix rows and compose with higher order call
   assert.deepEqual(vm.evaluate('#(1 "x" True) -> t; t.0; t.2'),[1,true]);
 });
 test('tuple elements execute commands and share clauses with their surroundings',()=>{
-  assert.equal(format(run('3; #(_ "x")')),'[#(3 "x")]');
-  assert.equal(format(run('#(2 3; +; "sum")')),'[#(5 "sum")]');
+  assert.equal(format(run('3; #(_ "x")')),'[#(3, "x")]');
+  assert.equal(format(run('#(2 3; +; "sum")')),'[#(5, "sum")]');
   assert.equal(format(run('#(4; _) _')),'[#(4), 4]');
   assert.throws(()=>run('3 #(_)'),/underflow/);
   assert.deepEqual(run('#(f = +; 3 4 f).0'),[7]);

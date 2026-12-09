@@ -24,7 +24,7 @@ main =
     print (Rev (Rev 1) < Rev (Rev 2))
     sortBy [#(2, "a"), #(1, "a"), #(2, "b"), #(1, "z")] {#(_.0, Rev _.1)}; print
 `;
-const expected=['[3, 2, 1]','1','True','True','True','True','key','(Rev "text")','7','True','[#(1 "z"), #(1 "a"), #(2 "b"), #(2 "a")]'];
+const expected=['[3, 2, 1]','1','True','True','True','True','key','(Rev "text")','7','True','[#(1, "z"), #(1, "a"), #(2, "b"), #(2, "a")]'];
 const program=()=>compile(source,'<rev>',new Map(),{tokens:standardTokens(source)});
 
 test('Rev reverses ordering and delegates equality, hashing and display to its item',()=>{

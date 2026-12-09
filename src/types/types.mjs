@@ -921,7 +921,7 @@ export function formatType(type,{names=null,variableNames=new Map(),showConstrai
     if(['tuple','tuple-tail','tuple-end'].includes(t.tag)) {
       const parts=(t.items||[]).map(render);let tail=prune(t.tail||TEND);
       while(tail.tag==='tuple-tail'){parts.push(...tail.items.map(render));tail=prune(tail.tail);}
-      return `#(${parts.join(' ')}${tail.tag==='tuple-end'?'':` | ${render(tail)}`})`;
+      return `#(${parts.join(', ')}${tail.tag==='tuple-end'?'':` | ${render(tail)}`})`;
     }
     if(t.tag==='concat-row')return `${renderStack(t.base)} ++ ${renderStack(t.suffix)}`;
     if(t.tag==='bottom')return '!';

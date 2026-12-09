@@ -83,7 +83,7 @@ main =
  print (handle {rmap (Ok 1) {drop; ask}} {ask: {-> k; resume 7 k}});
  print (None ?? 1 + 2); print (Some 4 ?? exn "unused"); print (Err "bad" ?? 5); print (None ?? None ?? 7)`;
 test('zip and container transforms preserve values, effects and lazy traversal',()=>{
- const {output}=run(source);assert.deepEqual(output,['[#(1 "a")]','[#(1 4), #(2 5)]','[]','[]','[#(0 10), #(1 11), #(2 12)]','[#(1 3)]','[#(1 3)]','[#(8 9)]','(Err "source")','3','0','[#(1 3)]','1','[]','1','(Some 3)','None','(Some 2)','None','None','(Some 3)','None','(Some #(1 "a"))','None','(Some 3)','(Ok 3)','(Err "old")','(Ok 3)','(Err "inner")','(Err "outer")','(Ok #(1 "a"))','(Err "left")','(Ok 3)','(Err "callback")','(Ok 7)','3','4','5','7']);
+ const {output}=run(source);assert.deepEqual(output,['[#(1, "a")]','[#(1, 4), #(2, 5)]','[]','[]','[#(0, 10), #(1, 11), #(2, 12)]','[#(1, 3)]','[#(1, 3)]','[#(8, 9)]','(Err "source")','3','0','[#(1, 3)]','1','[]','1','(Some 3)','None','(Some 2)','None','None','(Some 3)','None','(Some #(1, "a"))','None','(Some 3)','(Ok 3)','(Err "old")','(Ok 3)','(Err "inner")','(Err "outer")','(Ok #(1, "a"))','(Err "left")','(Ok 3)','(Err "callback")','(Ok 7)','3','4','5','7']);
 });
 test('saved zip streams retain their type, and invalid callbacks are rejected',()=>{
  const vm=new VM();vm.evaluate('zip [1,2] ["a","b"] -> pairs');assert.equal(vm.evaluate('toVector pairs')[0].length,2);

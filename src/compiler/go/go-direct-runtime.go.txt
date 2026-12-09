@@ -107,7 +107,7 @@ func text(v any) string {
  case *Stream: return "<stream>"
  case *Range: op:="..";if x.inclusive{op="..="};return "("+text(x.start)+" "+op+" "+text(x.end)+")"
  case []any: parts:=[]string{}; for _,v:=range x { parts=append(parts,text(v)) }; return "["+strings.Join(parts,", ")+"]"
- case *Tuple: parts:=[]string{};for _,v:=range x.items{parts=append(parts,text(v))};return "#("+strings.Join(parts," ")+")"
+ case *Tuple: parts:=[]string{};for _,v:=range x.items{parts=append(parts,text(v))};return "#("+strings.Join(parts,", ")+")"
  case *Record: if len(x.fields)==0{return "{:}"};keys:=[]string{};for k:=range x.fields{keys=append(keys,k)};sort.Strings(keys);parts:=[]string{};for _,k:=range keys{parts=append(parts,k+": "+text(x.fields[k]))};return "{"+strings.Join(parts,", ")+"}"
  case *Continuation: return "<continuation>"
  case *Quote: return "{ ... }"

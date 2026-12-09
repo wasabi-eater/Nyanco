@@ -1204,7 +1204,7 @@ return {option(${args[0]})};
       } else {
         const parts = fields.map(([key,t]) => (record ? string(key+': ')+'+' : '') + sub(t,access('a',key)));
         ctx.add(record && !parts.length ? 'return "{:}";'
-          : `return "${record ? '{' : '#('}"+join({${parts.join(',')}}, "${record ? ', ' : ' '}")+"${record ? '}' : ')'}";`);
+          : `return "${record ? '{' : '#('}"+join({${parts.join(',')}}, ", ")+"${record ? '}' : ')'}";`);
       }
     } else if (type.tag === 'adt' && type.name === 'set') {
       ctx.add('const auto& xs = *as<Ptr<HashSetBase>>(a);');

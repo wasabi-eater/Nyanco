@@ -24,6 +24,11 @@ export function typeSyntax(tokens, dataTypes, parameters, report, locations = []
     }
     if(name==='#') {
       expect('(');const items=types(')');let tail=null;
+      while(tokens[i]===','){
+        const comma=i++,next=types(')');
+        if(!items.length||!next.length)fail('Expected a tuple element type on both sides of ","',comma);
+        items.push(...next);
+      }
       if(tokens[i]==='|'){i++;tail=tokens[i++];if(!/^'?[a-z][a-zA-Z0-9_']*$/.test(tail||'') || parameters && !parameters.has(tail))fail('Expected tuple row parameter');}
       expect(')');return {tag:'tuple',items,tail};
     }

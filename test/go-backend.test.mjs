@@ -38,6 +38,12 @@ test('Go emission statically checks before generating executable code',()=>{
   assert.throws(()=>transpileGo(compile('main = 1'),{expression:'unknown'}),/Unknown word/);
 });
 
+test('Go displays tuples in show and in stack output',{skip:!goAvailable},()=>{
+  const result=native(compile('main = #(1 "x"); show; #(1 "x")'),{showStack:true});
+  assert.equal(result.status,0,result.stderr);
+  assert.equal(result.stdout,'["#(1, \\"x\\")", #(1, "x")]\n');
+});
+
 test('all example programs agree with the interpreter as standalone executables',{skip:!goAvailable},()=>{
   for(const name of readdirSync(join(root,'examples')).filter(n=>n.endsWith('.nyan'))) {
     const program=compile(readFileSync(join(root,'examples',name),'utf8'),name);

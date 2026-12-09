@@ -14,10 +14,22 @@ test('inferred value variables use letters and retain shared identities',()=>{
 test('alphabetic names continue past z and reset for each signature',()=>{
   const items=Array.from({length:28},()=>typeIR.variable());
   const tuple={tag:'tuple',items,tail:{tag:'tuple-end'}};
-  const expected='#('+Array.from({length:26},(_,i)=>"'"+String.fromCharCode(97+i)).concat(["'aa","'ab"]).join(' ')+')';
+  const expected='#('+Array.from({length:26},(_,i)=>"'"+String.fromCharCode(97+i)).concat(["'aa","'ab"]).join(', ')+')';
   assert.equal(formatType(tuple),expected);
   assert.equal(formatType(tuple),expected);
   assert.equal(formatType(items[27]),"'a");
+});
+
+test('displayed tuple types can be used in annotations, including open rows',()=>{
+  const types=compile(`pair : #(int, #(string, bool)), [int] -> #(int, #(string, bool))
+pair x _ = x
+second : #('a, 'b | 't) -> 'b
+second = .1
+`).types;
+  assert.equal(types.get('pair'),'#(int, #(string, bool)), [int] -> #(int, #(string, bool))');
+  assert.equal(types.get('second'),"#('a, 'b | 't) -> 'b");
+  assert.equal(compile('pair : #(int string)\npair = #(1, "x")').types.get('pair'),'-> #(int, string)');
+  assert.throws(()=>compile('pair : #(int,, string)\npair = #(1, "x")'),/Expected a tuple element type/);
 });
 
 test('value names do not collide with unchanged effect, record or tuple row names',()=>{
@@ -29,7 +41,7 @@ test('value names do not collide with unchanged effect, record or tuple row name
   const text=formatType(q);
   assert.match(text,/\| 'e/);assert.match(text,/\| 'r/);assert.match(text,/\| 't/);
   for(const name of ["'e","'r","'t"])assert.equal(text.split(name).length-1,1,text);
-  assert.match(text,/'d 'f/);assert.match(text,/'q 's 'u/);
+  assert.match(text,/'d, 'f/);assert.match(text,/'q, 's, 'u/);
   assert.match(text,/-> \/ \{ \| 'e\}$/);
   assert.doesNotMatch(text,/\.\.s/);
 });

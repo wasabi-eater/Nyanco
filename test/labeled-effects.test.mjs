@@ -23,7 +23,7 @@ test('unlabelled cancel stops the nearest loop; labelled cancel crosses nested l
  const result=run(`main =
   @outer each [1,2] {-> x; each [3,4] {-> y; print #(x,y); cancel}; print x};
   @outer each [1,2] {-> x; each [3,4] {-> y; print #(x,y); cancel@outer}; print "unreachable"}`);
- assert.deepEqual(result.output,['#(1 3)','1','#(2 3)','2','#(1 3)']);
+ assert.deepEqual(result.output,['#(1, 3)','1','#(2, 3)','2','#(1, 3)']);
 });
 test('plain masks skip one matching handler; nested masks skip two',()=>{
  const result=run(`effect ask: -> int

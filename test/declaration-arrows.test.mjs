@@ -42,7 +42,7 @@ main =
  print (call inc); print (call inc)
  local value = result <- value + 1; result;; print (local 20)
 `;
-const expected=['0','8','#(4 5)','6','#(8 7)','#(7 8)','#(2 1)','10','Nyanco','3','12','{field: 14, xs: [15]}','1','2','21'];
+const expected=['0','8','#(4, 5)','6','#(8, 7)','#(7, 8)','#(2, 1)','10','Nyanco','3','12','{field: 14, xs: [15]}','1','2','21'];
 
 test('left declarations and both assignment directions preserve binding and stack behavior',()=>{
  assert.deepEqual(run(source).output,expected);

@@ -38,7 +38,7 @@ main =
  print (0; while {True} {+ 1; catch {cancel}; drop})`;
 
 test('result catch and unwrap methods support both standard types and user instances',()=>{
- const {p,output}=run(source);assert.deepEqual(output,['(Ok 3)','(Err "failed")','(Err "Index out of bounds: 8")','(Ok (Err "nested"))','7','yes','9','(Err "unwrap: None")','(Err "problem 12")','5','3','6','2','4','8','fallback','10','fallback','11','(Err "fallback failed")','(Ok 13)','21','22','(Ok #(1 "pair"))','(Ok 2)','100','7','0']);
+ const {p,output}=run(source);assert.deepEqual(output,['(Ok 3)','(Err "failed")','(Err "Index out of bounds: 8")','(Ok (Err "nested"))','7','yes','9','(Err "unwrap: None")','(Err "problem 12")','5','3','6','2','4','8','fallback','10','fallback','11','(Err "fallback failed")','(Ok 13)','21','22','(Ok #(1, "pair"))','(Ok 2)','100','7','0']);
  assert.match(p.types.get('get'),/unwrap/);
  const catchType=p.types.get('catch');
  assert.match(catchType,/\/ \{exn\b/);

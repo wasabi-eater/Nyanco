@@ -25,7 +25,7 @@ main =
  map d {nop} -> saved
  d.[1] <<- "b"
  print (toVector saved)`;
-const expected=['[#(0 "a"), #(1 "b")]','[#(0 "a"), #(2 "c")]','[]','33','33','["a", "b"]','[#(1 20), #(2 30)]','1','5','[#(0 "a")]'];
+const expected=['[#(0, "a"), #(1, "b")]','[#(0, "a"), #(2, "c")]','[]','33','33','["a", "b"]','[#(1, 20), #(2, 30)]','1','5','[#(0, "a")]'];
 const run=()=>{const p=compile(source),output=[],vm=new VM({...p,output:s=>output.push(s)});vm.evaluate('main');return {p,output};};
 test('dictionaries implement streem of key/value tuples without an ordering contract',()=>{assert.deepEqual(run().output,expected);});
 test('Go dictionary iteration supports generic consumers, effects and cancellation',()=>{

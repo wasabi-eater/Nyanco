@@ -32,7 +32,7 @@ export function syntaxSource(t){
  if(t.tag==='borrow-input')return '& '+syntaxSource(t.item);
  if(t.tag==='adt')return '( '+[t.name,...t.args.map(syntaxSource)].join(' ')+' )';
  if(t.tag==='list')return '[ '+syntaxSource(t.item)+' ]';
- if(t.tag==='tuple')return '#( '+t.items.map(syntaxSource).join(' ')+(t.tail?' | '+t.tail:'')+' )';
+ if(t.tag==='tuple')return '#( '+t.items.map(syntaxSource).join(' , ')+(t.tail?' | '+t.tail:'')+' )';
  if(t.tag==='record')return '{ '+t.fields.map(([k,v])=>k+' : '+syntaxSource(v)).join(' , ')+(t.tail?' | '+t.tail:'')+' }';
  if(t.tag==='stream')return 'stream '+syntaxSource(t.item)+' '+syntaxSource(t.block);
  return (t.tag==='continuation'?'continuation ':'')+'{ '+t.input.map(syntaxSource).join(' , ')+' -> '+(t.never?'!':t.output.map(syntaxSource).join(' , '))+(t.effects?' / '+effectRowSource(t):'')+' }';

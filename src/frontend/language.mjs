@@ -1195,7 +1195,7 @@ export function format(value) {
   if(value?.kind==='mutref')return '<mutref>';
   if(value?.kind==='stream')return '<stream>';
   if(value?.kind==='range')return `(${value.start} ${value.inclusive?'..=':'..'} ${value.end})`;
-  if(value?.kind==='tuple')return `#(${value.items.map(format).join(' ')})`;
+  if(value?.kind==='tuple')return `#(${value.items.map(format).join(', ')})`;
   if(['deque','heap'].includes(value?.kind))return value.kind+' '+format(collectionItems(value));
   if(value?.kind==='set')return 'set ['+[...dictEntries(value.data)].map(([key])=>format(key)).join(', ')+']';
   if(value?.kind==='dict')return value.entries.length?'['+value.entries.map(([k,v])=>format(k)+': '+format(v)).join(', ')+']':'[:]';
@@ -1458,7 +1458,7 @@ export class VM {
     const target=this.definitions.classes?.get('show')?.instances.get(runtimeTypeKey(value))?.implementations.get('show');
     if(target){const local=[value];yield* this.run([{...t,kind:'word',value:target}],local,new Map(this.globals));return local[0];}
     const items=Array.isArray(value)?value:value?.kind==='tuple'?value.items:null;
-    if(items){const parts=[];for(const v of items)parts.push(yield* this.showValue(v,t));return Array.isArray(value)?'['+parts.join(', ')+']':'#('+parts.join(' ')+')';}
+    if(items){const parts=[];for(const v of items)parts.push(yield* this.showValue(v,t));const text=parts.join(', ');return Array.isArray(value)?'['+text+']':'#('+text+')';}
     if(value?.kind==='record'){const parts=[];for(const k of Object.keys(value.fields).sort())parts.push(k+': '+(yield* this.showValue(value.fields[k],t)));return parts.length?'{'+parts.join(', ')+'}':'{:}';}
     if(['deque','heap'].includes(value?.kind)){const parts=[];for(const item of collectionItems(value))parts.push(yield* this.showValue(item,t));return value.kind+' ['+parts.join(', ')+']';}
     if(value?.kind==='set'){const parts=[];for(const [key] of dictEntries(value.data))parts.push(yield* this.showValue(key,t));return 'set ['+parts.join(', ')+']';}

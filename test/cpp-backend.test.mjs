@@ -164,7 +164,7 @@ main =
     assert.equal(result.status,0,result.stderr);
     const expected = [];
     new VM({...program,output:line=>expected.push(line)}).evaluate('main');
-    assert.deepEqual(expected,['#(custom (1 .. 3) [#(2 "a"), #(3 "b")])','#((Stamp 7) (1 .. 3) [#(2 "a"), #(3 "b")])']);
+    assert.deepEqual(expected,['#(custom, (1 .. 3), [#(2, "a"), #(3, "b")])','#((Stamp 7), (1 .. 3), [#(2, "a"), #(3, "b")])']);
     assert.equal(result.stdout.replaceAll('\r\n','\n'),expected.join('\n')+'\n');
   } finally { rmSync(dir,{recursive:true,force:true}); }
 });

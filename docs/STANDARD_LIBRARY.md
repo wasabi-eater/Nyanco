@@ -31,7 +31,7 @@
 ```nyanco
 [1, 2, -1, -2, 3]; chunkBy {>= 0}
 map {-> #(key, group); #(key, vector group)}; vector
--- [#(True [1, 2]), #(False [-1, -2]), #(True [3])]
+-- [#(True, [1, 2]), #(False, [-1, -2]), #(True, [3])]
 ```
 
 `sortBy`、`maxiBy`、`miniBy` のquotationは比較キーを1つ返します。`reverse`、`sort`、`sortBy` はvector、`maxi` と `mini` の系列は `option` を返します。2値を比較する場合は `max` と `min` を使います。`all` と `any` は判定が確定したところで走査を打ち切ります。

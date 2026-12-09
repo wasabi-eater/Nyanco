@@ -1,6 +1,6 @@
 -- Nyanco 0.38 prefix
 
-a : #(int string [int])
+a : #(int, string, [int])
 
 a =
   #(0, "Hoge", [])
